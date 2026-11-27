@@ -64,3 +64,5 @@ Linux 首轮在保存未确认需求后，测试同时匹配了看板卡片和�
 首次全量 Chromium 验证在共享资料中进入了另一条会话，用例在等待「返回需求」时超时。测试提交 `d8c0cc3` 显式选中所测需求对应的会话。复跑本机完整 81 项均通过，产品代码和候选包对应 `b1492c1`。
 
 [完整 CI](https://github.com/Yunz93/Qingzhou/actions/runs/45929892426) 在 `d8c0cc3` 上通过 Linux 单元 522 项、集成 103 项与 Chromium 81 项，单元按平台跳过 13 项、集成跳过 1 项。与产品提交 `b1492c1` 仅相差一份测试文件。`b1492c1` 的[桌面验证](https://github.com/Yunz93/Qingzhou/actions/runs/45928462124)三个架构均通过，覆盖 Windows 安装与便携启动、WebView2 历史与草稿恢复、随包 Pi 和本机 Gemini 模拟服务、临时签名更新。正式发布步骤按 `verify_only` 跳过。
+
+三款非汉字图标均与 Mozi、Modu 的实际图标并排比较，包含 24 像素侧栏尺寸。用户选定 A「字母 W」。
