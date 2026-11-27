@@ -56,3 +56,11 @@ Linux 首轮在保存未确认需求后，测试同时匹配了看板卡片和�
 在 533 × 600 窗口从全局会话按 Enter 返回需求，旧版本打开了正确的需求，但焦点丢失，下一次 Tab 到了「跳到正文」。修复后在两份独立资料里走完项目流程，返回时标题取得焦点，Tab 进入工作区。延迟加载详情时，已在另一控件中的输入、草稿和附件均得到保留。实际测试见 `tests/e2e/project-workflow.spec.ts`。
 
 在隔离的 Applications 目录复现了旧脚本复制或签名失败、以及把安装目标本身当成源目录时丢失原应用的问题。修复后的 26 项安装脚本测试和本机完整单测（528 项通过、7 项按平台跳过）均通过。另用临时字符串验证正式打包的四种公私钥组合，只有两项均存在时才进入打包命令。
+
+产品提交 `b1492c1` 的最终 Apple 芯片 ZIP 在隔离资料中使用 `--local --user --no-open` 完成首次安装和覆盖安装，两次均通过严格的本机签名校验，复装保留资料。Windows 安装器、便携包与两种 Mac 架构共六件均按清单复核。记录在 `.qingzhou-test/mowen-local-install-029.9dug36x4/install-evidence.json` 和 `.qingzhou-test/mowen-requirement-return.ssa9ld98/`。
+
+在 533 × 600 的原生 WKWebView 中，键盘能从全局会话返回正确需求，按 Tab 进入工作区，详情迟到时项目名称输入可继续编辑。原生测试窗未取得系统前台；另以页面已取得焦点的 WebKit 26.5 核对，Enter 返回后需求标题取得可见焦点环。原生记录与焦点环实图在 `.qingzhou-test/requirement-return-wk.cbrpcTjY/`。同目录包含最终随包 Pi 的本机 Gemini 流式回复和重启恢复记录。
+
+首次全量 Chromium 验证在共享资料中进入了另一条会话，用例在等待「返回需求」时超时。测试提交 `d8c0cc3` 显式选中所测需求对应的会话。复跑本机完整 81 项均通过，产品代码和候选包对应 `b1492c1`。
+
+[完整 CI](https://github.com/Yunz93/Qingzhou/actions/runs/45929892426) 在 `d8c0cc3` 上通过 Linux 单元 522 项、集成 103 项与 Chromium 81 项，单元按平台跳过 13 项、集成跳过 1 项。与产品提交 `b1492c1` 仅相差一份测试文件。`b1492c1` 的[桌面验证](https://github.com/Yunz93/Qingzhou/actions/runs/45928462124)三个架构均通过，覆盖 Windows 安装与便携启动、WebView2 历史与草稿恢复、随包 Pi 和本机 Gemini 模拟服务、临时签名更新。正式发布步骤按 `verify_only` 跳过。
