@@ -66,3 +66,5 @@ Linux 首轮在保存未确认需求后，测试同时匹配了看板卡片和�
 [完整 CI](https://github.com/Yunz93/Qingzhou/actions/runs/45929892426) 在 `d8c0cc3` 上通过 Linux 单元 522 项、集成 103 项与 Chromium 81 项，单元按平台跳过 13 项、集成跳过 1 项。与产品提交 `b1492c1` 仅相差一份测试文件。`b1492c1` 的[桌面验证](https://github.com/Yunz93/Qingzhou/actions/runs/45928462124)三个架构均通过，覆盖 Windows 安装与便携启动、WebView2 历史与草稿恢复、随包 Pi 和本机 Gemini 模拟服务、临时签名更新。正式发布步骤按 `verify_only` 跳过。
 
 三款非汉字图标均与 Mozi、Modu 的实际图标并排比较，包含 24 像素侧栏尺寸。用户选定 A「字母 W」。
+
+选定标志对应提交 `4068dc5`。相对于已通过完整 CI 及桌面验证的产品代码 `b1492c1`，生产前端的 9 个文件只有 `mowen.svg` 与 `icon.png` 发生变化。实际页面中侧栏显示 26 像素图标、首次设置显示 36 像素图标。macOS 应用与磁盘映像均包含 W 图标，Windows 主程序、安装器和卸载器的六个尺寸均与所选图标匹配。Apple 芯片版完成隔离首装与复装，六份最终候选的 SHA-256 逐项通过。包体证据见 `.qingzhou-test/mowen-w-final.p7FP9lz3/`，界面及原生图层证据见 `.qingzhou-test/mowen-w-art.FamQo8UR/`。
