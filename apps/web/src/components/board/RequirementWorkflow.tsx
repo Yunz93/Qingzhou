@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import type { WorkflowProjectState, WorkItemSummary } from "@qingzhou/protocol";
 import { socketClient } from "../../transport/socket-client";
 import { requirementStatus } from "../../lib/requirement-state";
@@ -7,18 +7,20 @@ import { workflowDate as date, workflowError as message } from "../../lib/workfl
 import { useWorkflowAction } from "../../hooks/useWorkflowAction";
 import { WorkflowModal } from "./WorkflowTabs";
 import { ReviewActions } from "./ReviewActions";
-import { WorkflowCycle } from "./WorkflowCycle";
 import { AcceptanceEvidence } from "./AcceptanceEvidence";
 import { DeliveryReview } from "./DeliveryReview";
 import { PatchDiff } from "../diff/PatchDiff";
 import { WorkflowHistory } from "./WorkflowHistory";
 import { DeliveryAcceptanceActions } from "./DeliveryAcceptanceActions";
 import { IntegrationReview } from "./IntegrationReview";
-import { VerificationDetails } from "./VerificationDetails";
 
-export function RequirementWorkflow({ state, item, items, onRefresh, view = "delivery", scopeContent, onViewChange, actionsTarget, settingsOpen, onCloseSettings, canStart }: {
+export type ReviewDestination = "changes" | "delivery" | "acceptance" | "integration" | "merge" | "checks";
+export type WorkflowNavigation = { openCurrent: (destination: ReviewDestination) => void };
+
+export function RequirementWorkflow({ navigationRef, state, item, items, onRefresh, view = "delivery", scopeContent, onViewChange, actionsTarget, settingsOpen, onCloseSettings }: {
+  navigationRef?: Ref<WorkflowNavigation>;
   onViewChange?: (view: "delivery" | "design" | "modules" | "acceptance" | "history") => void; actionsTarget?: HTMLElement | null;
-  settingsOpen?: boolean; onCloseSettings?: () => void; canStart?: boolean; scopeContent?: ReactNode;
+  settingsOpen?: boolean; onCloseSettings?: () => void; scopeContent?: ReactNode;
   view?: "delivery" | "acceptance" | "history" | "design" | "modules"; state: WorkflowProjectState; item: WorkItemSummary; items: WorkItemSummary[]; onRefresh: () => Promise<void>;
 }) {
   const { busy, error, setError, run } = useWorkflowAction(item.id);
@@ -48,10 +50,52 @@ export function RequirementWorkflow({ state, item, items, onRefresh, view = "del
   const delivery = deliveries.find((entry) => entry.id === selectedDeliveryId) ?? deliveries[0];
   const deliveryIndex = delivery ? deliveries.indexOf(delivery) : -1;
   const attempt = attempts.find((entry) => entry.deliveryId === delivery?.id);
-  const activeCandidate = attempt && !["merged", "cancelled", "stale"].includes(attempt.status);
+  const canSeal = workspace && !workspace.removedAt && item.state === "open" && !prdFor(state, item.id)?.frozenAt && deliveryIndex <= 0;
+  const oldVersion = deliveryIndex > 0 ? <span className="review-hint">历史交付 · 只读</span> : null;
+  const panelRef = useRef<HTMLElement>(null);
+  const [destination, setDestination] = useState<ReviewDestination | null>(null);
+  const readingChanges = useRef(false);
+  async function readChanges() {
+    if (readingChanges.current) return;
+    readingChanges.current = true;
+    setLoadingChanges(true);
+    setError("");
+    try {
+      const result = await socketClient.send<{ paths: string[] }>("workflow.changes", { id: item.id });
+      setPaths(result.paths);
+      setSelected([]);
+    } catch (reason) {
+      setError(message(reason));
+    } finally {
+      readingChanges.current = false;
+      setLoadingChanges(false);
+    }
+  }
+  useImperativeHandle(navigationRef, () => ({
+    openCurrent(next) {
+      setSelectedDeliveryId("");
+      setSelectedTestPath("");
+      if (next === "changes" && paths === null && !active) void readChanges();
+      setDestination(next);
+    },
+  }));
+  useLayoutEffect(() => {
+    if (!destination || view !== (destination === "acceptance" || destination === "checks" ? "acceptance" : "delivery")) return;
+    const frame = requestAnimationFrame(() => {
+      const target = panelRef.current?.querySelector<HTMLElement>(`[data-review-destination="${destination}"]`);
+      if (target) {
+        const details = target.closest("details");
+        if (details) details.open = true;
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: "start" });
+      }
+      setDestination(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [destination, view]);
   const selectDelivery = (id: string) => { setSelectedDeliveryId(id); setSelectedTestPath(""); };
-  const versions = delivery ? <select className="review-version-select" aria-label="交付版本" value={delivery.id} onChange={(event) => selectDelivery(event.target.value)}>{deliveries.map((entry, index) => <option value={entry.id} key={entry.id}>交付 {deliveries.length - index} · {entry.commit.slice(0, 8)}</option>)}</select> : null;
-  return <section className="work-panel-section review-workflow" aria-label={view === "acceptance" ? "需求验收" : view === "design" ? "需求范围设置" : view === "history" ? "需求历史与回放" : "交付与集成"}>
+  const versions = deliveries.length > 1 && delivery ? <select className="review-version-select" aria-label="交付版本" value={delivery.id} onChange={(event) => selectDelivery(event.target.value)}>{deliveries.map((entry, index) => <option value={entry.id} key={entry.id}>交付 {deliveries.length - index} · {entry.commit.slice(0, 8)}</option>)}</select> : delivery ? <span className="review-hint">交付 1 · {delivery.commit.slice(0, 8)}</span> : null;
+  return <section ref={panelRef} className="work-panel-section review-workflow" aria-label={view === "acceptance" ? "需求验收" : view === "design" ? "需求范围设置" : view === "history" ? "需求历史与回放" : "交付与集成"}>
     {error ? <p role="alert" className="review-blocker text-danger">{error}</p> : null}
     {status.verification && state.queue?.resourceWaits[status.verification.id] ? <p className="review-blocker">等待独占验证资源：{state.queue.resourceWaits[status.verification.id]}</p> : null}
     {settingsOpen ? <WorkflowModal title="需求设置" closeLabel="关闭需求设置" onClose={() => onCloseSettings?.()}>
@@ -66,14 +110,13 @@ export function RequirementWorkflow({ state, item, items, onRefresh, view = "del
       {!workspace.removedAt && status.merged ? <button className="btn btn-secondary" disabled={busy || active} onClick={() => void send("workflow.cleanup", { id: item.id })}>清理已合入且无改动的工作区</button> : null}
     </details> : null}
     </div>
-      <WorkflowCycle state={state} itemId={item.id} canStart={!!canStart} onRefresh={onRefresh} />
     </WorkflowModal> : null}
     <div hidden={view !== "delivery"} className="review-delivery" role="tabpanel" id="requirement-panel-delivery" aria-labelledby="requirement-tab-delivery">
-      <div className="review-toolbar"><h3>本次交付</h3><div className="review-toolbar-actions">{delivery ? <span className="review-hint">{delivery.files.length} 个变更文件</span> : null}{versions}</div></div>
-    {workspace && !workspace.removedAt && item.state === "open" && !prdFor(state, item.id)?.frozenAt ? <div className="mt-4">
-      <button className="btn btn-secondary" disabled={busy || active || loadingChanges} onClick={() => { setError(""); setLoadingChanges(true); void socketClient.send<{ paths: string[] }>("workflow.changes", { id: item.id }).then((value) => { setPaths(value.paths); setSelected([]); }).catch((reason) => setError(message(reason))).finally(() => setLoadingChanges(false)); }}>{loadingChanges ? "正在读取改动…" : "查看本次待封存改动"}</button>
+      <div className={delivery ? "review-toolbar" : undefined} data-review-destination="delivery" tabIndex={-1}>{versions}{oldVersion}</div>
+    {canSeal ? <div className="mt-4" data-review-destination="changes" tabIndex={-1}>
+      <button className={paths === null ? "btn btn-secondary" : "btn btn-ghost"} disabled={busy || active || loadingChanges} onClick={() => void readChanges()}>{loadingChanges ? "正在读取改动…" : paths === null ? "查看本轮改动" : "刷新改动"}</button>
       {paths ? <div className="mt-3 rounded-lg border border-line p-3 text-sm">
-        <label className="mt-3 flex items-center gap-2"><input type="checkbox" checked={paths.length > 0 && selected.length === paths.length} onChange={(event) => setSelected(event.target.checked ? paths : [])} />确认全部改动属于本需求</label>
+        {paths.length > 0 && <label className="mt-3 flex items-center gap-2"><input type="checkbox" checked={selected.length === paths.length} onChange={(event) => setSelected(event.target.checked ? paths : [])} />确认全部改动属于本需求</label>}
         {paths.map((file) => <label key={file} className="mt-2 flex min-w-0 items-center gap-2"><input type="checkbox" aria-label={file} className="shrink-0" checked={selected.includes(file)} onChange={(event) => setSelected(event.target.checked ? [...selected, file] : selected.filter((entry) => entry !== file))} /><span className="truncate font-mono text-xs" title={file}>{file.replaceAll(/([a-f0-9]{8})-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/g, "$1…")}</span></label>)}
         {!paths.length ? <p className="mt-2 text-mute">没有新文件差异，可封存当前代码树以重新验证。</p> : null}
         <label className="mt-3 block">本轮实现的行为<textarea className="field mt-1 w-full" rows={3} value={behaviors} maxLength={6000} onChange={(event) => setBehaviors(event.target.value)} placeholder="描述用户可观察的结果，提交后仍需人工验收。" /></label>
@@ -88,20 +131,18 @@ export function RequirementWorkflow({ state, item, items, onRefresh, view = "del
       {delivery ? <>
         <PatchDiff key={`${delivery.id}:${selectedTestPath}`} layout="workspace" initialPath={selectedTestPath} patch={delivery.patch} beforeLabel={`实施基线 · ${delivery.baseline.slice(0, 8)}`} afterLabel={`封存交付 · ${delivery.commit.slice(0, 8)}`} fallback="无文件差异" />
         <details className="review-delivery-notes"><summary>交付说明与产物</summary><DeliveryReview key={delivery.id} state={state} delivery={delivery} previous={deliveries[deliveryIndex + 1]} /><BaselineRelationship state={state} item={item} items={items} /></details>
-        {attempt ? <IntegrationReview key={`${attempt.id}:${attempt.candidate}:${attempt.verificationId}`} state={state} attempt={attempt} busy={busy} send={send} actionsTarget={view === "delivery" && paths === null ? actionsTarget : null} /> : null}
-      </> : <p className="workflow-empty">实施结束后，核对本次改动并封存交付。</p>}
-      {!activeCandidate || paths !== null ? <ReviewActions target={view === "delivery" ? actionsTarget : null}><span className="review-hint">{paths !== null ? `待封存 · ${paths.length} 个文件` : delivery ? `实施基线 → 交付 ${delivery.commit.slice(0, 8)}` : "尚无封存交付"}</span><div className="review-action-buttons">{paths !== null ? <button className="btn btn-primary mt-3" disabled={busy || selected.length !== paths.length} onClick={() => void send("workflow.seal", { id: item.id, paths: selected, summary, review: { behaviors, unresolved, artifactPaths: artifactPaths.split("\n").map((file) => file.trim()).filter(Boolean) } })}>封存所选改动并验证</button> : delivery ? <button className="btn btn-primary" onClick={() => onViewChange?.("acceptance")}>审阅测试与验收 →</button> : <button className="btn btn-secondary" onClick={() => onViewChange?.("design")}>回到设计与实施</button>}</div></ReviewActions> : null}
+        {attempt ? <IntegrationReview key={`${attempt.id}:${attempt.candidate}:${attempt.verificationId}`} state={state} attempt={attempt} readyCurrent={status.attempt?.id === attempt.id && status.candidateCurrent} busy={busy} send={send} actionsTarget={view === "delivery" && !(canSeal && paths !== null) ? actionsTarget : null} /> : null}
+      </> : !workspace || workspace.removedAt ? <p className="workflow-empty">尚无交付记录</p> : null}
+      {canSeal && paths !== null && <ReviewActions target={view === "delivery" ? actionsTarget : null}><span className="review-hint">待封存 · {selected.length} / {paths.length} 个文件</span><button className="btn btn-primary" disabled={busy || active || selected.length !== paths.length} onClick={() => void send("workflow.seal", { id: item.id, paths: selected, summary, review: { behaviors, unresolved, artifactPaths: artifactPaths.split("\n").map((file) => file.trim()).filter(Boolean) } })}>保存本次交付并运行检查</button></ReviewActions>}
     </div>
     <div hidden={view !== "acceptance"} className="review-acceptance" role="tabpanel" id="requirement-panel-acceptance" aria-labelledby="requirement-tab-acceptance">
-      <div className="review-toolbar"><h3>当前交付的验收</h3>{versions}</div>
+      <div className={delivery ? "review-toolbar" : undefined} data-review-destination="acceptance" tabIndex={-1}>{versions}{oldVersion}</div>
       {delivery ? <div className="review-acceptance-body">
         <AcceptanceEvidence delivery={delivery} verification={state.verifications.find((result) => result.id === delivery.verificationId)} onViewFile={(path) => { setSelectedTestPath(path); onViewChange?.("delivery"); }} />
-        <details className="review-check-logs"><summary>全部检查与日志</summary><VerificationDetails result={state.verifications.find((result) => result.id === delivery.verificationId)} /></details>
         <DeliveryAcceptanceActions key={`${delivery.id}:${delivery.scopeId}`} state={state} deliveryId={delivery.id} current={deliveryIndex === 0 && status.valid} busy={busy} send={send} actionsTarget={view === "acceptance" ? actionsTarget : null} />
       </div> : <p className="workflow-empty">封存交付后，在这里查看测试变更、检查结果并验收。</p>}
     </div>
     <div hidden={view !== "history"} role="tabpanel" id="requirement-panel-history" aria-labelledby="requirement-tab-history"><WorkflowHistory state={state} items={items} onlyItemId={item.id} onRefresh={onRefresh} expanded /></div>
-    <ReviewActions target={view === "history" ? actionsTarget : null}><span className="review-hint">历史记录只读</span><button className="btn btn-secondary" onClick={() => onViewChange?.("design")}>回到当前设计</button></ReviewActions>
   </section>;
 }
 

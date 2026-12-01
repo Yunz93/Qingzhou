@@ -1,5 +1,5 @@
 import { useDialogLayer } from "../../hooks/useDialogLayer";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { FolderField } from "../setup/FolderField";
 
@@ -17,7 +17,9 @@ export function NewWorkProjectDialog({ defaultCwd, defaultName = "", onCancel, o
   const [busy, setBusy] = useState(false);
 
   const panelRef = useRef<HTMLFormElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
   useDialogLayer(panelRef, () => { if (!busy) onCancel(); });
+  useLayoutEffect(() => { nameRef.current?.focus(); }, []);
 
   return (
     <div className="dialog-scrim z-40">
@@ -65,6 +67,7 @@ export function NewWorkProjectDialog({ defaultCwd, defaultName = "", onCancel, o
               项目名称
             </label>
             <input
+              ref={nameRef}
               id="work-project-name"
               value={name}
               onChange={(event) => {
@@ -73,7 +76,6 @@ export function NewWorkProjectDialog({ defaultCwd, defaultName = "", onCancel, o
               }}
               className="field mt-1 w-full text-sm"
               required
-              autoFocus
             />
           </div>
           {error ? <p className="text-sm text-danger">{error}</p> : null}

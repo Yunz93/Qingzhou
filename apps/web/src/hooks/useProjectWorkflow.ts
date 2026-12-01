@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { WorkflowProjectState } from "@qingzhou/protocol";
-import { socketClient } from "../transport/socket-client";
+import { readProjectWorkflow } from "../lib/project-workflow-state";
 import { useAgentStore } from "../stores/agent-store";
 
 export function useProjectWorkflow(projectId: string | undefined) {
@@ -14,7 +14,7 @@ export function useProjectWorkflow(projectId: string | undefined) {
   const issued = useRef(0);
   const applied = useRef(0);
   const invalidate = useCallback(() => { generation.current++; }, []);
-  const refresh = useCallback(async () => {
+  const read = useCallback(async (afterPending = false) => {
     if (!projectId || activeProject.current !== projectId || connection !== "open") return;
     const activation = generation.current;
     const request = ++issued.current;
@@ -24,17 +24,18 @@ export function useProjectWorkflow(projectId: string | undefined) {
       return true;
     };
     try {
-      const value = await socketClient.send<WorkflowProjectState>("workflow.state", { projectId });
-      if (apply()) { setSnapshot({ projectId, value }); setError(""); }
+      const value = await readProjectWorkflow(projectId, 0, afterPending);
+      if (apply()) { setSnapshot((last) => last?.projectId === projectId && last.value === value ? last : { projectId, value }); setError(""); }
     } catch (reason) { if (apply()) setError(reason instanceof Error ? reason.message : String(reason)); }
   }, [projectId, connection]);
+  const refresh = useCallback(() => read(true), [read]);
   useEffect(() => { setSnapshot(null); setError(""); }, [projectId]);
   useEffect(() => invalidate, [projectId, connection, invalidate]);
-  useEffect(() => { void refresh(); }, [refresh, items]);
+  useEffect(() => { void read(); }, [read, items]);
   useEffect(() => {
     if (connection !== "open" || !projectId) return;
-    const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 5000);
+    const timer = setInterval(() => { if (!document.hidden) void read(); }, 5000);
     return () => clearInterval(timer);
-  }, [connection, projectId, refresh]);
+  }, [connection, projectId, read]);
   return { state: snapshot && snapshot.projectId === projectId ? snapshot.value : null, error, refresh };
 }

@@ -278,6 +278,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
     ...eventBase,
     type: z.literal("files.tree"),
     payload: z.object({
+      truncated: z.boolean().optional(),
       entries: z.array(
         z.object({
           path: z.string(),

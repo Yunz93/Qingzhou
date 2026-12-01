@@ -9,7 +9,7 @@ import { busySubmitKind, readBusySendMode, writeBusySendMode, type BusySendMode 
 import { ComposerCapsules } from "./ComposerCapsules";
 import { MentionMenu, type MentionItem } from "./MentionMenu";
 
-type FileEntry = { path: string; name: string; kind: "file" | "dir" };
+import { readProjectFiles } from "../../lib/project-files";
 type CommandItem = { name: string; description?: string; source?: string };
 export type ComposerImage = { id: string; previewUrl: string; name: string };
 
@@ -31,7 +31,7 @@ type Props = {
   thinkingLevel: ThinkingLevel;
   mode: InteractionMode;
   approvalPolicy: ApprovalPolicy;
-  files: FileEntry[];
+  taskId: string;
   commands: CommandItem[];
   hasTurns: boolean;
   value: string;
@@ -46,7 +46,6 @@ type Props = {
   onPolicy: (mode: InteractionMode, approvalPolicy: ApprovalPolicy) => Promise<unknown>;
   onImages: (files: FileList | File[]) => void;
   onRemoveImage: (id: string) => void;
-  onNeedFiles: () => void;
   images: ComposerImage[];
   fastModeEnabled?: boolean;
   fastModeActive?: boolean;
@@ -87,7 +86,7 @@ export function PromptComposer({
   thinkingLevel,
   mode,
   approvalPolicy,
-  files,
+  taskId,
   commands,
   hasTurns,
   value,
@@ -102,7 +101,6 @@ export function PromptComposer({
   onPolicy,
   onImages,
   onRemoveImage,
-  onNeedFiles,
   images,
   fastModeEnabled,
   fastModeActive,
@@ -116,6 +114,13 @@ export function PromptComposer({
   const valueRef = useRef(value);
   valueRef.current = value;
   const [caret, setCaret] = useState(0);
+  const [focused, setFocused] = useState(false);
+  const [fileResult, setFileResult] = useState<{
+    taskId: string;
+    query: string;
+    items: MentionItem[];
+    failed?: boolean;
+  } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuDismissed, setMenuDismissed] = useState(false);
   const [busySendMode, setBusySendMode] = useState<BusySendMode>(() => readBusySendMode());
@@ -153,9 +158,24 @@ export function PromptComposer({
     if (!composingRef.current) syncHeight(node);
   }, [value]);
 
+  const fileQuery = focused && !menuDismissed ? mention?.query : undefined;
   useEffect(() => {
-    if (mention) onNeedFiles();
-  }, [mention, onNeedFiles]);
+    if (fileQuery === undefined) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const { entries } = await readProjectFiles(taskId, { mode: "search", query: fileQuery }, controller.signal);
+        const items = entries.map((entry) => ({ id: entry.path, primary: entry.path }));
+        if (!controller.signal.aborted) setFileResult({ taskId, query: fileQuery, items });
+      } catch {
+        if (!controller.signal.aborted) setFileResult({ taskId, query: fileQuery, items: [], failed: true });
+      }
+    }, 120);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [fileQuery, taskId]);
 
   useEffect(() => {
     if (!queueEdit || queueEdit.saving) return;
@@ -163,14 +183,8 @@ export function PromptComposer({
     if (items[queueEdit.index] !== queueEdit.previousMessage) setQueueEdit(null);
   }, [queueEdit, queuedFollowUp, queuedSteering]);
 
-  const fileHits = useMemo(() => {
-    if (!mention) return [];
-    const q = mention.query.toLowerCase();
-    return files
-      .filter((entry) => entry.kind === "file" && (!q || entry.path.toLowerCase().includes(q)))
-      .slice(0, 8)
-      .map((entry) => ({ id: entry.path, primary: entry.path }));
-  }, [files, mention]);
+  const currentFiles = fileResult?.taskId === taskId && fileResult.query === fileQuery ? fileResult : null;
+  const fileHits = currentFiles?.items ?? [];
 
   const commandHits = useMemo(() => {
     if (!slash) return [];
@@ -217,6 +231,11 @@ export function PromptComposer({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!isImeKey(event) && event.key === "Escape" && fileQuery !== undefined) {
+      event.preventDefault();
+      setMenuDismissed(true);
+      return;
+    }
     if (menuOpen) return;
     if (event.key === "Enter" && event.shiftKey && running && !composingRef.current && !isImeKey(event)) {
       event.preventDefault();
@@ -367,6 +386,8 @@ export function PromptComposer({
         <textarea
           ref={ref}
           defaultValue={value}
+          onFocus={() => { setFocused(true); setMenuDismissed(false); }}
+          onBlur={() => setFocused(false)}
           onChange={(event) => {
             const next = event.target.value;
             if (!composingRef.current) syncHeight(event.currentTarget);
@@ -405,7 +426,8 @@ export function PromptComposer({
             onDismiss={() => setMenuDismissed(true)}
           />
         ) : null}
-        {commandHits.length > 0 && !menuDismissed ? (
+        {currentFiles?.failed ? <p className="mention-menu p-2 text-xs text-mute" role="status">文件搜索失败，请重新输入。</p> : null}
+        {focused && commandHits.length > 0 && !menuDismissed ? (
           <MentionMenu
             items={commandHits}
             label="命令"

@@ -12,6 +12,7 @@ export type MachineEvent =
   | "abort_confirmed"
   | "pi_exit"
   | "restart"
+  | "evict"
   | "queued"
   | "dequeue";
 
@@ -20,6 +21,7 @@ const transitions: Record<TaskStatus, Partial<Record<MachineEvent, TaskStatus>>>
   queued: { activate: "booting", pi_exit: "error", dequeue: "stopped" },
   booting: { pi_ready: "idle", spawn_failed: "error", pi_exit: "error", abort: "aborting" },
   idle: {
+    evict: "stopped",
     prompt_accepted: "running",
     abort: "idle",
     pi_exit: "error",
@@ -38,7 +40,7 @@ const transitions: Record<TaskStatus, Partial<Record<MachineEvent, TaskStatus>>>
     agent_settled: "idle",
   },
   aborting: { abort_confirmed: "idle", pi_exit: "error", agent_settled: "idle" },
-  error: { restart: "booting", activate: "booting" },
+  error: { restart: "booting", activate: "booting", queued: "queued" },
 };
 
 export function transition(status: TaskStatus, event: MachineEvent): TaskStatus {

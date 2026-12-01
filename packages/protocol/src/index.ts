@@ -80,6 +80,7 @@ export {
   type GitPatchFile,
 } from "./diff.js";
 export { extractAtMentions } from "./mentions.js";
+export { projectFileQuerySchema, type ProjectFileQuery, type ProjectFilePage, type ProjectFileEntry } from "./project-files.js";
 export {
   TOOL_RESULT_TEXT_MAX,
   looksLikeBinaryToolOutput,

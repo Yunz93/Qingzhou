@@ -30,7 +30,7 @@ async function createConversation(page: Page, title: string, cwd = project) {
 }
 async function createPlan(page: Page, title: string, description = "original goal") {
   await page.goto("/board");
-  await page.getByRole("button", { name: "添加项目", exact: true }).click();
+  await page.getByRole("button", { name: /^(新建|添加)项目$/ }).click();
   const dialog = page.getByRole("dialog", { name: "启动项目" });
   await dialog.getByRole("button", { name: "输入路径" }).click();
   await dialog.getByLabel("项目文件夹").fill(project);
@@ -439,6 +439,49 @@ test("a rejected policy change restores the saved selection and can be retried",
   await page.reload();
   await page.getByRole("button", { name: "模式", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "模式与审批" }).getByRole("button", { name: "自动通过", exact: true })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("the thinking slider centers its thumb on the track in wide and narrow windows", async ({ page }, testInfo) => {
+  await page.addInitScript(() => localStorage.setItem("qingzhou.theme", "dark"));
+  await createConversation(page, "Thinking slider alignment");
+  const toggle = page.getByRole("button", { name: "模型和思考", exact: true });
+  await toggle.click();
+  await page.getByRole("button", { name: "选择模型", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Fake Model 2", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "模型和思考", exact: true });
+  await toggle.click();
+  const slider = picker.getByRole("slider", { name: "滑动选择思考强度", exact: true });
+  await slider.press("Home");
+  await expect(slider).toHaveAttribute("aria-valuetext", "关闭");
+  await slider.press("ArrowRight");
+  await expect(slider).toHaveAttribute("aria-valuetext", "较低");
+  await picker.getByRole("button", { name: "最大", exact: true }).click();
+  await expect(slider).toHaveAttribute("aria-valuetext", "最大");
+  await expect(picker.getByRole("button", { name: "最大", exact: true })).toHaveAttribute("aria-pressed", "true");
+
+  const geometry = [];
+  for (const width of [1280, 533, 375]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(slider).toBeInViewport();
+    const input = (await slider.boundingBox())!;
+    const track = (await picker.locator(".model-picker-track").boundingBox())!;
+    geometry.push({ width, inputHeight: input.height, offset: input.y + input.height / 2 - track.y - track.height / 2 });
+    await picker.screenshot({ path: testInfo.outputPath(`thinking-slider-${width}.png`), animations: "disabled" });
+  }
+  await testInfo.attach("slider geometry", { body: JSON.stringify(geometry), contentType: "application/json" });
+  for (const { width, inputHeight, offset } of geometry) {
+    expect(inputHeight).toBeGreaterThanOrEqual(40);
+    expect(Math.abs(offset), `vertical offset at ${width}px`).toBeLessThan(1);
+  }
+
+  const dots = picker.locator(".model-picker-dot");
+  const start = (await dots.last().boundingBox())!;
+  const middle = (await dots.nth(2).boundingBox())!;
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(middle.x + middle.width / 2, middle.y + middle.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await expect(slider).toHaveAttribute("aria-valuetext", "中等");
 });
 
 test("discrete mode choices retain permissions and settings fits narrow light and dark views", async ({ page }) => {

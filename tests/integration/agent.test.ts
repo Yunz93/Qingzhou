@@ -206,6 +206,8 @@ describe("integration fake-pi", () => {
 
     sock.send({ id: "w1", type: "prompt.send", taskId, payload: { message: "WRITE:secret.txt:nope" } });
     const approval = await sock.waitFor("approval.requested");
+    const notice = await sock.waitFor("notification.shown");
+    expect(notice.payload?.message).toBe("需要你确认一次操作");
     sock.send({
       id: "deny1",
       type: "approval.respond",
@@ -434,6 +436,57 @@ describe("integration fake-pi", () => {
     sock.ws.close();
   }, 15_000);
 
+  it("reclaims an idle slot for queued tasks and reopens saved history without a second activation", async () => {
+    const project = path.join(root.current, "project");
+    const isolated = await listen({
+      HOST: "127.0.0.1", NODE_ENV: "test", PI_BIN: fakePi,
+      QINGZHOU_DATA_DIR: path.join(root.current, "data-idle-queue"),
+      QINGZHOU_ALLOWED_ROOTS: root.current, QINGZHOU_HOME_DIR: root.current,
+      QINGZHOU_MAX_PROCESSES: "1",
+    });
+    const { service } = isolated;
+    const status = (id: string) => service.listTasks().find((task) => task.id === id)?.status;
+    const create = async (title: string) => {
+      const result = await service.handleCommand({ id: title, type: "task.create", payload: { cwd: project, title } });
+      return (result as { task: { id: string } }).task.id;
+    };
+    const boot = vi.spyOn(service.supervisor, "boot");
+    const observer = await openSocket(isolated.base);
+    try {
+      const first = await create("first");
+      await service.handleCommand({ id: "send", type: "prompt.send", taskId: first, payload: { message: "saved conversation" } });
+      await vi.waitFor(() => expect(status(first)).toBe("idle"), { timeout: 5000 });
+      const cancelled = await create("cancelled");
+      await vi.waitFor(() => expect(status(cancelled)).toBe("queued"));
+      await service.handleCommand({ id: "cancel", type: "agent.abort", taskId: cancelled, payload: {} });
+      const next = await create("next");
+      await vi.waitFor(() => expect(status(next)).toBe("queued"));
+      await vi.waitFor(() => expect(status(next)).toBe("idle"), { timeout: 7000 });
+      expect(status(first)).toBe("stopped");
+      expect(status(cancelled)).toBe("stopped");
+      const beforeRestore = observer.events.length;
+      await service.activate(first);
+      await vi.waitFor(() => expect(status(first)).toBe("idle"), { timeout: 5000 });
+      expect(service.buildSnapshot(first).messages).toEqual(expect.arrayContaining([expect.objectContaining({ text: "saved conversation" })]));
+      await vi.waitFor(() => {
+        const events = observer.events.slice(beforeRestore).filter((event) => event.taskId === first);
+        const historyIndex = events.findIndex((event) => event.type === "snapshot" && event.payload?.messages?.some((m) => m.text === "saved conversation"));
+        const readyIndex = events.findIndex((event) => event.type === "agent.status" && event.payload?.status === "idle");
+        expect(historyIndex).toBeGreaterThanOrEqual(0);
+        expect(readyIndex).toBeGreaterThan(historyIndex);
+      });
+      expect(boot.mock.calls.map(([record]) => record.id)).toEqual([first, next, first]);
+      expect(service.supervisor.runningCount()).toBe(1);
+      const closing = await create("closing");
+      await vi.waitFor(() => expect(status(closing)).toBe("queued"));
+    } finally {
+      observer.ws.close();
+      await isolated.app.close();
+    }
+    expect(service.supervisor.runningCount()).toBe(0);
+    expect(boot).toHaveBeenCalledTimes(3);
+  }, 20000);
+
   it("auto-allows workspace file edits and can fork a user turn", async () => {
     const project = path.join(root.current, "project-policy");
     await mkdir(project);
@@ -492,8 +545,12 @@ describe("integration fake-pi", () => {
       });
       await sock.waitForRequest("set-ask");
       sock.send({ id: "ask-write", type: "prompt.send", taskId, payload: { message: "WRITE:blocked-ask.txt:nope" } });
-      await sock.waitFor("approval.requested");
       await sock.waitFor("tool.completed");
+      expect(sock.events.filter((event) => event.taskId === taskId && (
+        event.type === "approval.requested" || event.type === "approval.resolved" ||
+        (event.type === "notification.shown" && event.payload?.message === "需要你确认一次操作") ||
+        (event.type === "agent.status" && event.payload?.status === "waiting_approval")
+      ))).toEqual([]);
       await expect(import("node:fs/promises").then((fs) => fs.access(path.join(project, "blocked-ask.txt")))).rejects.toThrow();
       await new Promise((r) => setTimeout(r, 400));
 

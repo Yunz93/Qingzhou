@@ -3,10 +3,10 @@ use std::time::Duration;
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSOpenPanel, NSTextInputClient,
-    NSView, NSWindow,
+    NSAppearanceCustomization, NSApplication, NSEvent, NSEventModifierFlags, NSEventType,
+    NSOpenPanel, NSTextInputClient, NSView, NSWindow,
 };
-use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSString};
+use objc2_foundation::{NSArray, NSNotFound, NSPoint, NSRange, NSString};
 use tauri::{AppHandle, WebviewWindow};
 
 use crate::{error_text, verify_workbench};
@@ -18,6 +18,7 @@ pub enum Control {
     CancelFolderPicker,
     BeginDraftComposition,
     CommitDraftComposition,
+    WindowUsesDarkAppearance,
 }
 
 pub fn enabled() -> bool {
@@ -43,6 +44,7 @@ pub async fn exercise_native_control(
                 Control::CancelFolderPicker => cancel_folder_picker(&target),
                 Control::BeginDraftComposition => draft_composition(&target, false),
                 Control::CommitDraftComposition => draft_composition(&target, true),
+                Control::WindowUsesDarkAppearance => window_uses_dark_appearance(&target),
             });
         })
         .map_err(error_text)?;
@@ -50,6 +52,19 @@ pub async fn exercise_native_control(
         .await
         .map_err(error_text)?
         .map_err(error_text)
+}
+
+fn window_uses_dark_appearance(window: &WebviewWindow) -> bool {
+    let Some(window) = appkit_window(window) else {
+        return false;
+    };
+    let light = NSString::from_str("NSAppearanceNameAqua");
+    let dark = NSString::from_str("NSAppearanceNameDarkAqua");
+    let names = NSArray::from_slice(&[&*light, &*dark]);
+    window
+        .effectiveAppearance()
+        .bestMatchFromAppearancesWithNames(&names)
+        .is_some_and(|name| *name == *dark)
 }
 
 fn settings_shortcut() -> bool {

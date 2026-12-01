@@ -1,12 +1,14 @@
-import { opendir, readFile } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { opendir, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
-import type { FilePreviewPayload } from "@qingzhou/protocol";
-import { resolveAllowedPath } from "../security/path-policy.js";
+import type { FilePreviewPayload, ProjectFileEntry, ProjectFilePage, ProjectFileQuery } from "@qingzhou/protocol";
+import { PathPolicyError, resolveAllowedPath } from "../security/path-policy.js";
 
-export type FileEntry = { path: string; name: string; kind: "file" | "dir" };
+export type FileEntry = ProjectFileEntry;
 
-const MAX_ENTRIES = 400;
-const MAX_DEPTH = 6;
+export const LEGACY_FILE_TREE_LIMIT = 400;
+const DIRECTORY_PAGE_SIZE = 100;
+const MENTION_LIMIT = 8;
 const MAX_PREVIEW_BYTES = 200_000;
 const MAX_MEDIA_PREVIEW_BYTES = 2_500_000;
 
@@ -63,26 +65,91 @@ const VIDEO_MIME: Record<string, string> = {
   ".ogv": "video/ogg",
 };
 
-export async function listProjectFiles(root: string): Promise<FileEntry[]> {
-  const entries: FileEntry[] = [];
-  const walk = async (dir: string, depth: number): Promise<void> => {
-    if (depth > MAX_DEPTH || entries.length >= MAX_ENTRIES) return;
-    const directory = await opendir(dir);
-    for await (const child of directory) {
-      if (entries.length >= MAX_ENTRIES) break;
-      if (child.name.startsWith(".") || IGNORED_DIR_NAMES.has(child.name)) continue;
-      const full = path.join(dir, child.name);
-      const relative = path.relative(root, full);
-      if (child.isDirectory()) {
-        entries.push({ path: relative, name: child.name, kind: "dir" });
-        await walk(full, depth + 1);
-      } else {
-        entries.push({ path: relative, name: child.name, kind: "file" });
-      }
-    }
+function visibleEntry(name: string): boolean {
+  return !name.startsWith(".") && !IGNORED_DIR_NAMES.has(name);
+}
+
+function fileEntry(directory: string, child: Dirent): FileEntry {
+  return {
+    name: child.name,
+    path: directory ? directory + "/" + child.name : child.name,
+    kind: child.isDirectory() ? "dir" : "file",
   };
-  await walk(root, 0);
+}
+
+async function* projectEntries(root: string, signal?: AbortSignal): AsyncGenerator<FileEntry> {
+  const pending = [""];
+  for (let i = 0; i < pending.length; i++) {
+    signal?.throwIfAborted();
+    const directory = pending[i]!;
+    try {
+      const children = await opendir(path.join(root, directory));
+      for await (const child of children) {
+        signal?.throwIfAborted();
+        if (!visibleEntry(child.name)) continue;
+        const entry = fileEntry(directory, child);
+        if (entry.kind === "dir") pending.push(entry.path);
+        yield entry;
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "";
+      if (directory && ["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(code)) continue;
+      throw error;
+    }
+  }
+}
+
+export async function listProjectFiles(root: string, limit = LEGACY_FILE_TREE_LIMIT): Promise<FileEntry[]> {
+  const entries: FileEntry[] = [];
+  for await (const entry of projectEntries(root)) {
+    entries.push(entry);
+    if (entries.length >= limit) break;
+  }
   return entries;
+}
+
+function entryKey(entry: FileEntry): string {
+  return (entry.kind === "dir" ? "0:" : "1:") + entry.name;
+}
+
+async function directoryEntries(absolute: string, directory: string): Promise<FileEntry[]> {
+  const children = await readdir(absolute, { withFileTypes: true });
+  return children
+    .filter((child) => visibleEntry(child.name))
+    .map((child) => fileEntry(directory, child))
+    .sort((a, b) => {
+      const left = entryKey(a);
+      const right = entryKey(b);
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
+}
+
+/** List just the expanded folder, or search from the root without filling the UI with every file. */
+export async function queryProjectFiles(root: string, request: ProjectFileQuery, signal: AbortSignal): Promise<ProjectFilePage> {
+  if (request.mode === "directory") {
+    const directory = request.directory;
+    if ((path.sep === "\\" && directory.includes("\\")) ||
+        (directory && directory.split("/").some((part) => !part || part.startsWith(".") || IGNORED_DIR_NAMES.has(part)))) {
+      throw new PathPolicyError("无效的文件夹路径", 400);
+    }
+    const absolute = await resolveAllowedPath(directory || ".", root, [root]);
+    const entries = await directoryEntries(absolute, directory);
+    const after = request.after ?? "";
+    const start = entries.findIndex((entry) => entryKey(entry) > after);
+    if (start < 0) return { entries: [], next: null };
+    const page = entries.slice(start, start + DIRECTORY_PAGE_SIZE);
+    return { entries: page, next: start + page.length < entries.length ? entryKey(page[page.length - 1]!) : null };
+  }
+
+  const needle = request.query.replaceAll("\\", "/").toLowerCase();
+  const matches: FileEntry[] = [];
+  for await (const entry of projectEntries(root, signal)) {
+    if (entry.kind === "file" && entry.path.toLowerCase().includes(needle)) {
+      matches.push(entry);
+      if (matches.length === MENTION_LIMIT) break;
+    }
+  }
+  return { entries: matches, next: null };
 }
 
 export function mediaKindForPath(filePath: string): "image" | "audio" | "video" | null {

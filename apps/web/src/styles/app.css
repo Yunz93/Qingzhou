@@ -82,6 +82,25 @@ html.dark {
   box-shadow: none;
 }
 
+:root[data-pointer-focus] {
+  --field-focus-mark: none;
+}
+
+/* Text fields and native selects can match :focus-visible after a click.
+   Keep the inset focus cue for keyboard navigation. */
+:is(
+  select, textarea, input:not([type]), input[type="text"], input[type="search"],
+  input[type="password"], input[type="email"], input[type="url"], input[type="tel"], input[type="number"]
+):focus-visible {
+  outline: none;
+  box-shadow: var(--field-focus-mark, inset 0 -2px var(--color-mute));
+
+  @media (forced-colors: active) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
 @layer base {
   html {
     color-scheme: light;
@@ -871,7 +890,8 @@ html.dark {
 
   .model-picker-slider {
     position: absolute;
-    inset: 0;
+    inset: 50% 0 auto;
+    transform: translateY(-50%);
     z-index: 1;
     width: 100%;
     margin: 0;
@@ -1452,7 +1472,8 @@ html.dark {
     padding-block: 0;
   }
 
-  .conversation-empty {
+  .conversation-empty,
+  .project-empty {
     display: flex;
     min-height: 100%;
     flex-direction: column;
@@ -1462,7 +1483,8 @@ html.dark {
     text-align: center;
   }
 
-  .conversation-empty h2 {
+  .conversation-empty h2,
+  .project-empty h1 {
     color: var(--color-ink);
     font-size: clamp(20px, 2vw, 24px);
     font-weight: 600;
@@ -1677,17 +1699,6 @@ html.dark {
     border-radius: 12px;
     background: var(--color-elevated);
     box-shadow: var(--shadow-composer);
-    transition: box-shadow 0.16s ease;
-  }
-
-  .composer-well textarea:focus,
-  .composer-well textarea:focus-visible {
-    outline: none;
-    box-shadow: none;
-  }
-
-  .composer-well:focus-within {
-    box-shadow: 0 0 0 2px var(--color-accent), 0 5px 18px color-mix(in srgb, var(--color-accent) 8%, transparent);
   }
 
   .composer-toolbar {

@@ -1,9 +1,8 @@
-import { MessageSquare } from "lucide-react";
 import { RequirementModuleChanges } from "./RequirementModuleChanges";
 import { DocumentReader } from "./DocumentReader";
 import { ReviewActions } from "./ReviewActions";
 import { useNavigate } from "react-router-dom";
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useState } from "react";
 import { requirementFiles, requirementDesignPath, type RequirementPrd, type WorkflowProjectState, type WorkItemSummary } from "@qingzhou/protocol";
 import { socketClient } from "../../transport/socket-client";
 import { useAgentStore } from "../../stores/agent-store";
@@ -14,8 +13,8 @@ import { usePrdDraft } from "../../hooks/usePrdDraft";
 import { prdFor } from "../../lib/requirement-planning";
 import { useWorkflowAction } from "../../hooks/useWorkflowAction";
 
-export function RequirementDesign({ state, item, onRefresh, onScope, onConversation, actionsTarget, executionActions, view = "design", onDesign }: {
-  view?: "design" | "modules"; onDesign: () => void; actionsTarget?: HTMLElement | null; executionActions?: ReactNode;
+export function RequirementDesign({ state, item, onRefresh, onScope, onConversation, actionsTarget, onDraftBlocked, view = "design", versionInProgress = false, onDesign }: {
+  versionInProgress?: boolean; view?: "design" | "modules"; onDesign: () => void; actionsTarget?: HTMLElement | null; onDraftBlocked: (blocked: boolean) => void;
   state: WorkflowProjectState; item: WorkItemSummary; onRefresh: () => Promise<void>; onScope: () => void; onConversation: () => void;
 }) {
   const navigate = useNavigate();
@@ -32,17 +31,20 @@ export function RequirementDesign({ state, item, onRefresh, onScope, onConversat
   return <section className="workflow-design" aria-label="需求设计与 PRD">
     {prd?.documentError ? <p role="alert" className="text-danger">{prd.documentError}</p> : null}
     {lastSync?.type === "prd.sync.failed" ? <p className="workflow-design-note" role="alert">设计文件尚未同步：{lastSync.message}。修复文件后可从工作区重新同步。</p> : null}
-    {!plan ? <><div hidden={view !== "design"} role="tabpanel" id="requirement-panel-design" aria-labelledby="requirement-tab-design"><div className="workflow-empty"><h3>按 PRD 推进这个需求</h3><p>启用后，确认需求范围与 PRD，再开始实施。</p><button className="btn btn-primary" disabled={busy || active} onClick={() => void send("workflow.plan.begin", { id: item.id })}>启用 PRD 流程</button><ReviewActions target={view === "design" ? actionsTarget : null}><span className="review-hint">历史需求</span>{executionActions}</ReviewActions></div></div><RequirementModuleChanges state={state} changes={[]} visible={view === "modules"} actionsTarget={actionsTarget} onDesign={onDesign} /></> : <>
-      {prd?.frozenAt ? <><section hidden={view !== "design"} role="tabpanel" id="requirement-panel-design" aria-labelledby="requirement-tab-design" className="review-design-section"><div className="review-toolbar"><h3>PRD v{prd.version} 已固化</h3><button className="btn btn-ghost" onClick={onScope}>范围与来源</button></div><div className="review-document-body"><DocumentReader>{prd.content}</DocumentReader><details className="review-design-tools"><summary>导出 PRD</summary><MarkdownDownload name={`prd-${item.id}-v${prd.version}.md`} content={prd.content} /></details></div><ReviewActions target={view === "design" ? actionsTarget : null}><span className="review-hint">设计已固化 · 只读</span><button className="btn btn-secondary" onClick={() => setChild(true)}>基于此 PRD 创建子需求</button></ReviewActions></section><RequirementModuleChanges state={state} prd={prd} changes={prd.moduleChanges} visible={view === "modules"} actionsTarget={actionsTarget} onDesign={onDesign} /></>
-        : <PrdEditor view={view} onDesign={onDesign} key={item.id} state={state} item={item} prd={prd} scopeConfirmed={plan.confirmedScopeId === scope?.id} active={active} onRefresh={onRefresh} onConversation={onConversation} onScope={onScope} actionsTarget={actionsTarget} executionActions={executionActions} onConfirmScope={() => send("workflow.scope.confirm", { id: item.id, scopeId: scope!.id })} scopeReady={!!scope?.description.trim() && !!scope.acceptanceCriteria.trim()} />}
+    {!plan ? <><div hidden={view !== "design"} role="tabpanel" id="requirement-panel-design" aria-labelledby="requirement-tab-design"><div className="workflow-empty"><h3>按 PRD 推进这个需求</h3><p>启用后，确认需求范围与 PRD，再开始实施。</p><button className="btn btn-primary" disabled={busy || active} onClick={() => void send("workflow.plan.begin", { id: item.id })}>启用 PRD 流程</button></div></div><RequirementModuleChanges state={state} changes={[]} visible={view === "modules"} onDesign={onDesign} /></> : <>
+      {prd?.frozenAt ? <><section hidden={view !== "design"} role="tabpanel" id="requirement-panel-design" aria-labelledby="requirement-tab-design" className="review-design-section"><div className="review-toolbar"><h3>PRD v{prd.version} 已固化</h3><button className="btn btn-ghost" onClick={() => setChild(true)}>基于此 PRD 创建子需求</button></div>
+        <div className="review-document-body"><DocumentReader pageTitle={item.title}>{prd.content}</DocumentReader>
+          <details className="review-design-tools"><summary>文档工具</summary><button className="btn btn-ghost" onClick={onScope}>范围与来源</button><MarkdownDownload name={`prd-${item.id}-v${prd.version}.md`} content={prd.content} /></details>
+        </div></section><RequirementModuleChanges state={state} prd={prd} changes={prd.moduleChanges} visible={view === "modules"} onDesign={onDesign} /></>
+        : <PrdEditor view={view} versionInProgress={versionInProgress} onDesign={onDesign} key={item.id} state={state} item={item} prd={prd} scopeConfirmed={plan.confirmedScopeId === scope?.id} active={active} onRefresh={onRefresh} onConversation={onConversation} onScope={onScope} actionsTarget={actionsTarget} onDraftBlocked={onDraftBlocked} onConfirmScope={() => send("workflow.scope.confirm", { id: item.id, scopeId: scope!.id })} scopeReady={!!scope?.description.trim() && !!scope.acceptanceCriteria.trim()} />}
     </>}
     {error ? <p className="text-danger" role="alert">{error}</p> : null}
     {child && prd ? <ChildRequirement state={state} projectId={item.projectId} prd={prd} onClose={() => setChild(false)} onCreated={async (id) => { setChild(false); await onRefresh(); navigate(`/board?item=${id}&panel=design`); }} /> : null}
   </section>;
 }
 
-function PrdEditor({ state, item, prd, scopeConfirmed, active, onRefresh, onConversation, onScope, onConfirmScope, scopeReady, actionsTarget, executionActions, view, onDesign }: {
-  view: "design" | "modules"; onDesign: () => void; onScope: () => void; onConfirmScope: () => Promise<void>; scopeReady: boolean; actionsTarget?: HTMLElement | null; executionActions?: ReactNode;
+function PrdEditor({ state, item, prd, scopeConfirmed, active, onRefresh, onConversation, onScope, onConfirmScope, scopeReady, actionsTarget, onDraftBlocked, view, versionInProgress, onDesign }: {
+  versionInProgress: boolean; view: "design" | "modules"; onDesign: () => void; onScope: () => void; onConfirmScope: () => Promise<void>; scopeReady: boolean; actionsTarget?: HTMLElement | null; onDraftBlocked: (blocked: boolean) => void;
   state: WorkflowProjectState; item: WorkItemSummary; prd?: RequirementPrd; scopeConfirmed: boolean; active: boolean; onRefresh: () => Promise<void>; onConversation: () => void;
 }) {
   const storageKey = `qingzhou:prd-draft:${item.id}`;
@@ -51,7 +53,7 @@ function PrdEditor({ state, item, prd, scopeConfirmed, active, onRefresh, onConv
   const initial = (): PrdDraft => {
     const origin = state.prds?.find((entry) => entry.id === item.source?.prdId);
     const moduleIds = item.source?.moduleIds ?? origin?.moduleChanges.map((change) => change.moduleId) ?? [];
-    return { expectedPrdId: prd?.id ?? null, content: prd?.content ?? `# ${item.title}\n\n## 目标与边界\n${item.description}\n\n## 交互与实现方案\n\n## 验收与回归\n${item.acceptanceCriteria}`, reason: "", moduleChanges: prd?.moduleChanges ?? moduleIds.map((moduleId) => {
+    return { expectedPrdId: prd?.id ?? null, content: prd?.content ?? `# ${item.title}\n\n## 目标与边界\n${item.description}\n\n## 验收与回归\n${item.acceptanceCriteria}`, reason: "", moduleChanges: prd?.moduleChanges ?? moduleIds.map((moduleId) => {
       const current = moduleCurrent(moduleId);
       return { moduleId, baseRevisionId: current?.id ?? null, content: current?.content || "待补充模块的完整设计" };
     }) };
@@ -63,6 +65,8 @@ function PrdEditor({ state, item, prd, scopeConfirmed, active, onRefresh, onConv
   const { busy, error, setError, run } = useWorkflowAction(item.id);
   const stale = draft.expectedPrdId !== (prd?.id ?? null);
   const dirty = draft.content !== (prd?.content ?? "") || moduleBodies(draft.moduleChanges) !== moduleBodies(prd?.moduleChanges ?? []);
+  const blocked = dirty || stale || !!local.recovery;
+  useLayoutEffect(() => { onDraftBlocked(blocked); }, [blocked, onDraftBlocked]);
   const scope = state.scopes.filter((entry) => entry.itemId === item.id).at(-1)!;
   const send = (confirm: boolean) => run(async () => {
     if (confirm) await socketClient.send("workflow.prd.confirm", { id: item.id, prdId: prd!.id });
@@ -84,15 +88,17 @@ function PrdEditor({ state, item, prd, scopeConfirmed, active, onRefresh, onConv
           <button className="btn btn-ghost" onClick={local.reload}>重新读取草稿</button>
           {local.storageError ? <p>{local.storageError}</p> : null}
         </div>
-        <DocumentReader>{prd?.content ?? initial().content}</DocumentReader>
+        <DocumentReader pageTitle={item.title}>{prd?.content ?? initial().content}</DocumentReader>
       </div>
     </section>
-    <RequirementModuleChanges state={state} prd={prd} changes={prd?.moduleChanges ?? []} visible={view === "modules"} actionsTarget={actionsTarget} onDesign={onDesign} />
+    <RequirementModuleChanges state={state} prd={prd} changes={prd?.moduleChanges ?? []} visible={view === "modules"} onDesign={onDesign} />
   </>;
   const proposal = state.proposals?.findLast((entry) => entry.itemId === item.id);
+  const hasChanges = dirty || !!draft.reason;
+  const showActions = !scopeConfirmed || (prd ? !prd.confirmedAt || hasChanges : editing);
   const proposalCurrent = proposal && proposal.scopeId === scope.id && proposal.expectedPrdId === (prd?.id ?? null);
   return <><section hidden={view !== "design"} role="tabpanel" id="requirement-panel-design" aria-labelledby="requirement-tab-design" className="review-design-section">
-    <div className="review-toolbar"><h3>需求 PRD <span className="review-hint">{prd ? `v${prd.version} · ${prd.confirmedAt ? "已确认" : "待确认"}` : "草稿"}</span></h3><div className="review-toolbar-actions">{editing ? <button className="btn btn-ghost" onClick={() => setEditing(false)}>阅读</button> : <button className="btn btn-ghost" onClick={() => setEditing(true)}>编辑 PRD</button>}<button className="icon-btn" aria-label="将草稿带入对话讨论" title="讨论设计" disabled={active} onClick={() => { const instruction = `请与我讨论以下 PRD，指出待确认的问题并给出完整修订稿。此轮仅讨论，先不要实施。\n\n${draft.content}`; editor.setText((current) => current ? `${current}\n\n${instruction}` : instruction); onConversation(); }}><MessageSquare size={14} /></button></div></div>
+    <div className="review-toolbar"><h3 className={versionInProgress && !editing && !hasChanges && prd?.confirmedAt ? "sr-only" : undefined}>PRD <span className="review-hint">{prd ? `v${prd.version} · ${prd.confirmedAt ? "已确认" : "待确认"}` : "草稿"}</span></h3><div className="review-toolbar-actions ml-auto">{editing ? <button className="btn btn-ghost" onClick={() => setEditing(false)}>阅读</button> : <button className="btn btn-ghost" onClick={() => setEditing(true)}>编辑 PRD</button>}</div></div>
     <div className="review-document-body">
     {!scopeConfirmed ? <p className="review-blocker">先确认需求范围。<button className="btn btn-ghost" onClick={onScope}>编辑需求范围</button></p> : null}
     {active ? <p className="review-hint">本轮进行中，草稿保留；结束后可保存设计调整。</p> : null}
@@ -105,10 +111,11 @@ function PrdEditor({ state, item, prd, scopeConfirmed, active, onRefresh, onConv
       <button className="btn btn-secondary" disabled={active || !proposalCurrent} onClick={() => { patch({ expectedPrdId: proposal.expectedPrdId, content: proposal.content, reason: proposal.reason, moduleChanges: proposal.moduleChanges }); setEditing(true); }}>采用结构化提案为草稿</button>
     </details> : null}
 
-    {!editing ? <DocumentReader>{draft.content}</DocumentReader> : null}
+    {!editing ? <DocumentReader pageTitle={item.title}>{draft.content}</DocumentReader> : null}
     <label hidden={!editing} className="block">PRD 正文<textarea aria-label="PRD 正文" className="field workflow-prd-editor" rows={16} maxLength={16000} value={draft.content} onChange={(event) => patch({ content: event.target.value })} /></label>
     {editing ? <><label className="block mt-4">本次设计变更说明<input className="field w-full mt-2" value={draft.reason} maxLength={2000} onChange={(event) => patch({ reason: event.target.value })} placeholder="说明本次设计调整" /></label><details className="mt-4"><summary>预览草稿</summary><DocumentReader>{draft.content}</DocumentReader></details></> : null}
     <details className="review-design-tools"><summary>模块、文件与草稿来源</summary>
+    <button className="btn btn-ghost" disabled={active} onClick={() => { const instruction = `请与我讨论以下 PRD，指出待确认的问题并给出完整修订稿。此轮仅讨论，先不要实施。\n\n${draft.content}`; editor.setText((current) => current ? `${current}\n\n${instruction}` : instruction); onConversation(); }}>将草稿带入对话讨论</button>
     {prd?.document ? <button className="btn btn-ghost" disabled={busy || active || dirty || stale} onClick={() => {
       void run(() => socketClient.send("workflow.prd.import", { id: item.id, source: "project" }), onRefresh);
     }}>同步项目文件修改</button> : null}
@@ -136,15 +143,14 @@ function PrdEditor({ state, item, prd, scopeConfirmed, active, onRefresh, onConv
     {local.storageError ? <p className="workflow-design-note" role="status">{local.storageError}</p> : null}
     {error ? <p className="text-danger" role="alert">{error}</p> : null}
     </div>
-    {(!scopeConfirmed || dirty || !!draft.reason || !prd?.confirmedAt || executionActions) ? <ReviewActions target={view === "design" ? actionsTarget : null}>{!scopeConfirmed || dirty || !prd?.confirmedAt ? <span className="review-hint">{!scopeConfirmed ? "需求范围待确认" : dirty && prd ? "有未保存的设计调整" : "保存后确认具体设计版本"}</span> : null}<div className="review-action-buttons">
+    {showActions ? <ReviewActions target={view === "design" ? actionsTarget : null}>{prd && dirty && <span className="review-hint">有未保存的设计调整</span>}<div className="review-action-buttons ml-auto">
       {!scopeConfirmed ? <button className="btn btn-primary" disabled={busy || active || !scopeReady} onClick={() => void run(onConfirmScope)}>确认这个需求范围</button> : <>
       {editing && (dirty || draft.reason || !prd) ? <button className="btn btn-secondary" disabled={busy || active || stale || !draft.reason.trim()} onClick={() => void send(false)}>保存 PRD 新版本</button> : null}
       {prd && !prd.confirmedAt ? <button className="btn btn-primary" disabled={busy || active || stale || dirty || prd.scopeId !== scope.id} onClick={() => void send(true)}>确认 PRD v{prd.version}</button> : null}
       {prd && (dirty || draft.reason) ? <button className="btn btn-ghost" disabled={busy} onClick={() => patch({ expectedPrdId: prd.id, content: prd.content, moduleChanges: prd.moduleChanges, reason: "" })}>放弃未保存的 PRD 修改</button> : null}
-      {prd?.confirmedAt && !dirty && !stale ? executionActions : null}
       </>}
     </div></ReviewActions> : null}
-  </section><RequirementModuleChanges state={state} prd={prd} changes={draft.moduleChanges} draft={dirty || !!draft.reason || !prd} stale={stale} visible={view === "modules"} actionsTarget={actionsTarget} onDesign={onDesign} /></>;
+  </section><RequirementModuleChanges state={state} prd={prd} changes={draft.moduleChanges} draft={dirty || !!draft.reason || !prd} stale={stale} visible={view === "modules"} onDesign={onDesign} /></>;
 }
 
 export function MarkdownDownload({ name, content }: { name: string; content: string }) {

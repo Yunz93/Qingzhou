@@ -59,6 +59,50 @@ async function expectCenteredAction(main: Locator, action: Locator) {
   expect(centerY).toBeLessThan(0.75);
 }
 
+test("the first project has one centered create action and returns keyboard focus", async ({ page }, testInfo) => {
+  await page.routeWebSocket("**/ws", (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((message) => {
+      const frame = JSON.parse(String(message));
+      for (const event of frame.__batch ? frame.events : [frame]) {
+        if (event.type === "snapshot") {
+          Object.assign(event.payload, { workItems: [], workProjects: [], activeProjectId: null });
+        } else if (event.type === "workItems.updated") {
+          Object.assign(event.payload, { items: [], projects: [], activeProjectId: null });
+        }
+      }
+      socket.send(JSON.stringify(frame));
+    });
+  });
+  await page.goto("/board");
+  const main = page.getByRole("main");
+  const title = main.getByRole("heading", { name: "还没有项目", exact: true });
+  const create = main.getByRole("button", { name: "新建项目", exact: true });
+  const sizes = [{ width: 996, height: 609 }, { width: 533, height: 600 }, { width: 375, height: 812 }];
+  for (const size of sizes) {
+    await page.setViewportSize(size);
+    await expect(create).toBeInViewport();
+    await expect(title).toBeInViewport();
+    await expect(page.getByRole("button", { name: /^(新建|添加)项目$/ })).toHaveCount(1);
+    const area = (await main.boundingBox())!;
+    const heading = (await title.boundingBox())!;
+    const button = (await create.boundingBox())!;
+    const centerX = area.x + area.width / 2;
+    const groupY = (heading.y + button.y + button.height) / 2;
+    expect(Math.abs(heading.x + heading.width / 2 - centerX)).toBeLessThan(1);
+    expect(Math.abs(button.x + button.width / 2 - centerX)).toBeLessThan(1);
+    expect(groupY - area.y).toBeGreaterThan(area.height * 0.4);
+    expect(groupY - area.y).toBeLessThan(area.height * 0.5);
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`project-empty-${size.width}.png`) });
+  }
+  await create.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "启动项目", exact: true });
+  await expect(dialog.getByLabel("项目名称", { exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(create).toBeFocused();
+});
+
 for (const [layout, viewport] of [
   ["desktop", { width: 1280, height: 800 }],
   ["compact", { width: 375, height: 812 }],

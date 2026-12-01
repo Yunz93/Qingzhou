@@ -1,7 +1,7 @@
 import { workPromptSummary } from "../../lib/work-prompt-summary";
 import { groupThinkingMessages } from "../../lib/thinking-groups";
 import { hasDialogLayer } from "../../hooks/useDialogLayer";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, memo, type ReactNode } from "react";
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, memo, type ReactNode } from "react";
 import { ArrowUpRight, Box, Info } from "lucide-react";
 import { extractDesignProposal, stripModePrefix, type TimelineMessage, type ToolExecution } from "@qingzhou/protocol";
 import { ToolExecutionRow } from "./ToolExecutionRow";
@@ -248,11 +248,20 @@ const AssistantMessage = memo(function AssistantMessage({
   );
 });
 
-export function ConversationTimeline({
+const emptyTranscript: Pick<Props, "messages" | "tools"> = { messages: [], tools: [] };
+const synchronousEntryLimit = 64;
+
+export function ConversationTimeline(props: Props) {
+  const activeTaskId = useAgentStore((state) => state.activeTaskId);
+  const taskId = props.taskId ?? activeTaskId;
+  return <ConversationBody key={taskId} {...props} taskId={taskId} />;
+}
+
+function ConversationBody({
   contained = false,
-  taskId: conversationTaskId,
-  messages,
-  tools,
+  taskId = null,
+  messages: currentMessages,
+  tools: currentTools,
   canRewrite,
   error,
   onRetry,
@@ -260,8 +269,11 @@ export function ConversationTimeline({
   onUndoFile,
   onStarter,
 }: Props) {
-  const activeTaskId = useAgentStore((state) => state.activeTaskId);
-  const taskId = conversationTaskId ?? activeTaskId;
+  const transcript = useMemo(() => ({ messages: currentMessages, tools: currentTools }), [currentMessages, currentTools]);
+  // A large restored transcript can yield between message renders, including Markdown and code blocks.
+  const deferredTranscript = useDeferredValue(transcript, emptyTranscript);
+  const visibleTranscript = currentMessages.length + currentTools.length > synchronousEntryLimit ? deferredTranscript : transcript;
+  const { messages, tools } = visibleTranscript;
   const rootRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const pinnedRef = useRef(true);
@@ -483,6 +495,7 @@ export function ConversationTimeline({
       role="log"
       aria-live="off"
       aria-relevant="additions"
+      aria-busy={visibleTranscript !== transcript || undefined}
     >
       {searchOpen ? (
         <ConversationSearchBar
@@ -502,7 +515,7 @@ export function ConversationTimeline({
           }}
         />
       ) : null}
-      {messages.length === 0 ? (
+      {currentMessages.length === 0 ? (
         <div className="flex flex-col items-center gap-3 pt-16 text-center">
           {onStarter ? (
             <div className="flex w-full max-w-[320px] flex-col gap-2">

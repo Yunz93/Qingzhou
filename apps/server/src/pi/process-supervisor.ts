@@ -51,6 +51,7 @@ type ApprovalPending = {
   taskId: string;
   generation: number;
   payload: ApprovalRequest;
+  manual: boolean;
   timer: ReturnType<typeof setTimeout>;
 };
 
@@ -166,6 +167,7 @@ export class ProcessSupervisor {
     }
   >();
   private readonly pendingApprovals = new Map<string, ApprovalPending>();
+  private readonly stopping = new Map<string, Promise<void>>();
   private readonly pendingInteractions = new Map<string, InteractionPending>();
   private readonly listeners = new Set<Listener>();
   private readonly sequences = new Map<string, number>();
@@ -174,7 +176,7 @@ export class ProcessSupervisor {
   constructor(
     private config: AppConfig,
     private readonly onUnexpectedExit: (taskId: string, generation: number, error: string) => void,
-    private readonly onApprovalNeeded: (taskId: string) => void,
+    private readonly decideAutomaticApproval: (taskId: string, approval: ApprovalRequest) => Promise<boolean> | null,
     private readonly onSettled: (taskId: string, errorMessage?: string) => void,
     private readonly onAbortConfirmed: (taskId: string) => void,
   ) {}
@@ -189,7 +191,7 @@ export class ProcessSupervisor {
   }
 
   runningCount(): number {
-    return this.runtimes.size;
+    return this.runtimes.size + this.stopping.size;
   }
 
   touch(taskId: string): void {
@@ -200,9 +202,10 @@ export class ProcessSupervisor {
   /** Warm idle processes eligible for LRU eviction (no live stream / approval). */
   listWarmIdle(excludeTaskId?: string): Array<{ taskId: string; lastUsedAt: number }> {
     const out: Array<{ taskId: string; lastUsedAt: number }> = [];
+    const pending = new Set([...this.pendingApprovals.values(), ...this.pendingInteractions.values()].map((request) => request.taskId));
     for (const [taskId, runtime] of this.runtimes) {
       if (excludeTaskId && taskId === excludeTaskId) continue;
-      if (runtime.liveAssistantId || runtime.approval) continue;
+      if (runtime.liveAssistantId || pending.has(taskId)) continue;
       out.push({ taskId, lastUsedAt: runtime.lastUsedAt });
     }
     out.sort((a, b) => a.lastUsedAt - b.lastUsedAt);
@@ -214,7 +217,7 @@ export class ProcessSupervisor {
   }
 
   listApprovals(): ApprovalRequest[] {
-    return [...this.pendingApprovals.values()].map((item) => item.payload);
+    return [...this.pendingApprovals.values()].filter((item) => item.manual).map((item) => item.payload);
   }
 
   listInteractions(): InteractionRequest[] {
@@ -222,7 +225,8 @@ export class ProcessSupervisor {
   }
 
   getApproval(requestId: string): ApprovalRequest | null {
-    return this.pendingApprovals.get(requestId)?.payload ?? null;
+    const pending = this.pendingApprovals.get(requestId);
+    return pending?.manual ? pending.payload : null;
   }
 
   setPendingImages(taskId: string, images: TimelineImage[] | undefined): void {
@@ -529,11 +533,17 @@ export class ProcessSupervisor {
 
   async stop(taskId: string, signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
     const runtime = this.runtimes.get(taskId);
-    if (!runtime) return;
+    if (!runtime) return this.stopping.get(taskId);
     this.runtimes.delete(taskId);
     this.clearApprovalsForTask(taskId, "Task stopped");
     this.clearInteractionsForTask(taskId);
-    await runtime.client.stop(signal);
+    const stopped = runtime.client.stop(signal);
+    this.stopping.set(taskId, stopped);
+    try {
+      await stopped;
+    } finally {
+      this.stopping.delete(taskId);
+    }
   }
 
   async rpc(taskId: string, command: Record<string, unknown> & { type: string }): Promise<import("./rpc-client.js").RpcResponse> {
@@ -618,7 +628,10 @@ export class ProcessSupervisor {
     clearTimeout(pending.timer);
     this.pendingApprovals.delete(requestId);
     const runtime = this.runtimes.get(pending.taskId);
-    if (runtime) runtime.approval = null;
+    if (!pending.manual) return;
+    if (runtime?.approval?.requestId === requestId) {
+      runtime.approval = this.listApprovals().find((approval) => approval.taskId === pending.taskId) ?? null;
+    }
     this.emit(pending.taskId, "approval.resolved", { requestId, allow, reason });
   }
 
@@ -798,14 +811,12 @@ export class ProcessSupervisor {
         if (!approval) break;
         const tool = matchApprovalTool([...runtime.tools.values()], approval.toolCallId);
         if (tool) {
-          tool.status = "waiting_approval";
           const args = tool.args && typeof tool.args === "object" ? (tool.args as Record<string, unknown>) : {};
           if (typeof args.oldText === "string") approval.oldText = args.oldText;
           if (typeof args.newText === "string") approval.newText = args.newText;
           if (typeof args.content === "string") approval.content = args.content;
-          this.emit(taskId, "tool.updated", { tool });
         }
-        runtime.approval = approval;
+        const decision = this.decideAutomaticApproval(taskId, approval);
         const timer = setTimeout(() => {
           this.denyOne(approval.requestId, "Approval timed out");
         }, this.config.approvalTimeoutMs);
@@ -815,14 +826,27 @@ export class ProcessSupervisor {
           taskId,
           generation,
           payload: approval,
+          manual: decision === null,
           timer,
         });
+        if (decision) {
+          void decision.then((allow) => this.respondApproval(approval.requestId, allow)).catch((error: unknown) => {
+            if (!this.pendingApprovals.has(approval.requestId)) return;
+            this.denyOne(approval.requestId, "Automatic approval failed");
+            this.emit(taskId, "server.error", { code: "approval.auto", message: humanizeUserFacingError(error) });
+          });
+          break;
+        }
+        runtime.approval = approval;
+        if (tool) {
+          tool.status = "waiting_approval";
+          this.emit(taskId, "tool.updated", { tool });
+        }
         this.emit(taskId, "approval.requested", { approval });
         this.emit(taskId, "notification.shown", {
           message: "需要你确认一次操作",
           notifyType: "warning",
         });
-        this.onApprovalNeeded(taskId);
         break;
       }
       case "extension_error":

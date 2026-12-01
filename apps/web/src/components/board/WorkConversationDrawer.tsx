@@ -43,9 +43,6 @@ export function WorkConversationDrawer({ item, onClose, onOpenFull, embedded = f
   const models = useAgentStore((state) => state.models);
   const thinkingLevels = useAgentStore((state) => state.thinkingLevels);
   const defaultModel = useAgentStore((state) => state.defaultModel);
-  const files = useAgentStore((state) =>
-    item.taskId ? (state.fileEntriesByTask[item.taskId] ?? state.fileEntries) : state.fileEntries,
-  );
   const commands = useAgentStore((state) =>
     item.taskId ? (state.commandsByTask[item.taskId] ?? state.commands) : state.commands,
   );
@@ -191,7 +188,7 @@ export function WorkConversationDrawer({ item, onClose, onOpenFull, embedded = f
           thinkingLevel={task.thinkingLevel ?? "off"}
           mode={task.mode ?? "agent"}
           approvalPolicy={task.approvalPolicy ?? "auto"}
-          files={files}
+          taskId={task.id}
           commands={commands}
           hasTurns={hasTurns}
           value={draft}
@@ -218,7 +215,6 @@ export function WorkConversationDrawer({ item, onClose, onOpenFull, embedded = f
               return current.filter((image) => image.id !== id);
             })
           }
-          onNeedFiles={() => void socketClient.send("files.tree", {}, task.id)}
           images={images}
           fastModeEnabled={runtime.fastModeEnabled}
           fastModeActive={runtime.fastModeActive}

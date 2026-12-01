@@ -9,6 +9,7 @@ import {
   extractAtMentions,
   normalizeSessionStats,
   stripModePrefix,
+  type ApprovalRequest,
   type AuthEntry,
   type ClientCommand,
   type FilePreviewPayload,
@@ -41,7 +42,7 @@ import { humanizeUserFacingError, isMissingCredentialError } from "../setup/pi-a
 import { EventDispatcher, type SocketLike } from "./event-dispatcher.js";
 import { ensureCasualChatCwd } from "./casual-chat.js";
 import { CheckpointStore } from "./checkpoints.js";
-import { previewProjectFile, listProjectFiles } from "./file-browser.js";
+import { LEGACY_FILE_TREE_LIMIT, previewProjectFile, listProjectFiles } from "./file-browser.js";
 import { assertGitRelativePath, commitGit, initGit, pushGit, readGitDiff, readGitStatus, restoreGit } from "./git-status.js";
 import { RememberedApprovals } from "./remembered-approvals.js";
 import { TaskShells } from "./task-shell.js";
@@ -73,6 +74,9 @@ export class TaskService {
   readonly supervisor: ProcessSupervisor;
   private readonly events: EventDispatcher;
   private readonly queue: string[] = [];
+  private drainingQueue = false;
+  private queueWakeup?: ReturnType<typeof setTimeout>;
+  private disposed = false;
   private readonly booting = new Map<string, Promise<void>>();
   private readonly abortFallback = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly queueEdits = new Set<string>();
@@ -113,9 +117,7 @@ export class TaskService {
       (taskId, generation, error) => {
         void this.handleUnexpectedExit(taskId, generation, error);
       },
-      (taskId) => {
-        void this.apply(taskId, "approval_request");
-      },
+      (taskId, approval) => this.automaticApproval(taskId, approval),
       (taskId, errorMessage) => {
         void this.apply(taskId, "agent_settled", errorMessage);
       },
@@ -182,10 +184,10 @@ export class TaskService {
     this.supervisor.onEvent((event) => {
       this.events.dispatch(event);
       if (event.type === "approval.requested") {
+        void this.apply(event.taskId, "approval_request");
         void this.syncActiveWorkRun(event.taskId, "waiting_approval");
-        void this.applyStoredPolicy(event.taskId, event.payload.approval);
       }
-      if (event.type === "approval.resolved") {
+      if (event.type === "approval.resolved" && !this.supervisor.listApprovals().some((request) => request.taskId === event.taskId)) {
         void this.syncActiveWorkRun(event.taskId, "running");
         const task = this.store.get(event.taskId);
         if (task?.status === "waiting_approval") {
@@ -220,6 +222,9 @@ export class TaskService {
   }
 
   dispose(): void {
+    this.disposed = true;
+    clearTimeout(this.queueWakeup);
+    this.queue.length = 0;
     this.workflow.dispose();
     for (const taskId of [...this.abortFallback.keys()]) this.clearAbortFallback(taskId);
     this.shells.disposeAll();
@@ -227,7 +232,10 @@ export class TaskService {
 
   async shutdown(): Promise<void> {
     this.dispose();
-    await Promise.allSettled(this.store.getSnapshot().map((task) => this.supervisor.stop(task.id)));
+    await Promise.allSettled([
+      ...this.store.getSnapshot().map((task) => this.supervisor.stop(task.id)),
+      ...this.booting.values(),
+    ]);
     await this.workflow.idle();
     await this.flushPersist();
   }
@@ -732,13 +740,13 @@ export class TaskService {
   async activate(taskId: string): Promise<{ warm: boolean }> {
     const task = this.requireTask(taskId);
     this.activeTaskId = taskId;
-    this.removeQueued(taskId);
     const next = await this.store.upsert({
       ...task,
       lastOpenedAt: new Date().toISOString(),
       unreadCount: 0,
     });
     this.emit(taskId, "task.updated", { task: next });
+    if (this.disposed || this.store.get(taskId)?.archivedAt) return { warm: false };
     if (this.supervisor.has(taskId)) {
       this.supervisor.touch(taskId);
       // Warm activate: reuse cached models (no RPC) so the UI still gets models.updated.
@@ -750,44 +758,24 @@ export class TaskService {
         });
       }
       void this.refreshStats(taskId);
+      void this.drainQueue();
       return { warm: true };
     }
     if (this.booting.has(taskId)) {
       // Boot already in flight; prompt()/work-item start will await the same Promise.
       return { warm: false };
     }
-    if (this.processSlotsUsed() >= this.config.maxProcesses) {
-      const evicted = await this.evictWarmIdle(taskId);
-      if (!evicted) {
-        if (!this.queue.includes(taskId)) this.queue.push(taskId);
+    if (this.drainingQueue || this.queue.length || this.processSlotsUsed() >= this.config.maxProcesses) {
+      if (!this.queue.includes(taskId)) {
+        this.queue.push(taskId);
         await this.apply(taskId, "queued");
-        return { warm: false };
       }
+      await this.drainQueue();
+      return { warm: false };
     }
     // Do not await boot on the WS chain — return so abort/prompt/activate stay responsive.
     void this.startBoot(taskId).catch(() => undefined);
     return { warm: false };
-  }
-
-  /** Stop the least-recently-used idle warm process to free a slot. */
-  private async evictWarmIdle(forTaskId: string): Promise<boolean> {
-    // Skip freshly booted warms so bursty create/activate still queues under maxProcesses
-    // instead of thrashing brand-new idle slots.
-    const minWarmAgeMs = 3_000;
-    const now = Date.now();
-    const candidates = this.supervisor.listWarmIdle(forTaskId);
-    for (const candidate of candidates) {
-      if (candidate.taskId === this.activeTaskId) continue;
-      if (now - candidate.lastUsedAt < minWarmAgeMs) continue;
-      const task = this.store.get(candidate.taskId);
-      if (!task) continue;
-      if (task.status === "running" || task.status === "waiting_approval" || task.status === "aborting" || task.status === "booting") {
-        continue;
-      }
-      await this.supervisor.stop(candidate.taskId);
-      return true;
-    }
-    return false;
   }
 
   private processSlotsUsed(): number {
@@ -804,6 +792,7 @@ export class TaskService {
       await boot;
     } finally {
       this.booting.delete(taskId);
+      void this.drainQueue();
     }
   }
 
@@ -813,13 +802,13 @@ export class TaskService {
     await this.apply(taskId, existing.status === "error" ? "restart" : "activate");
     try {
       const task = this.store.get(taskId);
-      if (!task || task.archivedAt) {
+      if (this.disposed || !task || task.archivedAt) {
         if (this.supervisor.has(taskId)) await this.supervisor.stop(taskId);
         return;
       }
       const result = await this.supervisor.boot(task);
       const current = this.store.get(taskId);
-      if (!current || current.archivedAt) {
+      if (this.disposed || !current || current.archivedAt) {
         if (this.supervisor.has(taskId)) await this.supervisor.stop(taskId);
         return;
       }
@@ -831,9 +820,10 @@ export class TaskService {
         errorMessage: null,
         updatedAt: new Date().toISOString(),
       });
-      await this.apply(taskId, "pi_ready");
       const runtime = this.supervisor.snapshot(taskId);
       if (runtime) {
+        // Deliver the restored transcript before the UI enables an idle conversation.
+        this.emit(taskId, "snapshot", this.buildSnapshot(taskId));
         this.emit(taskId, "models.updated", this.modelsUpdatedPayload(runtime.models, runtime.thinkingLevels));
         this.emit(taskId, "commands.updated", { commands: runtime.commands });
         this.emit(taskId, "runtime.status", runtime.runtime);
@@ -841,9 +831,8 @@ export class TaskService {
           nodes: runtime.sessionTree,
           leafId: runtime.sessionLeafId,
         });
-        // Activate may have raced an empty snapshot before boot finished — send the transcript now.
-        this.emit(taskId, "snapshot", this.buildSnapshot(taskId));
       }
+      await this.apply(taskId, "pi_ready");
       // Don't block pi_ready on resource scans / stats / work-item start.
       void this.emitResources(taskId).catch((error: unknown) => {
         if (!this.store.get(taskId)?.archivedAt) {
@@ -859,7 +848,7 @@ export class TaskService {
       });
     } catch (error) {
       const current = this.store.get(taskId);
-      if (!current || current.archivedAt) {
+      if (this.disposed || !current || current.archivedAt) {
         if (this.supervisor.has(taskId)) await this.supervisor.stop(taskId).catch(() => undefined);
         return;
       }
@@ -1041,6 +1030,11 @@ export class TaskService {
 
   private async abort(taskId: string): Promise<{ ok: true }> {
     const task = this.requireTask(taskId);
+    if (task.status === "queued") {
+      this.removeQueued(taskId);
+      await this.apply(taskId, "dequeue");
+      return { ok: true };
+    }
     if (!isBusyStatus(task.status) && task.status !== "booting") {
       return { ok: true };
     }
@@ -1147,11 +1141,14 @@ export class TaskService {
     this.emit(taskId, "session.stats", { stats });
   }
 
-  private async fileTree(taskId: string): Promise<{ entries: Array<{ path: string; name: string; kind: "file" | "dir" }> }> {
+  private async fileTree(taskId: string) {
     const task = this.requireTask(taskId);
-    const entries = await listProjectFiles(task.cwd);
-    this.emit(taskId, "files.tree", { entries });
-    return { entries };
+    const entries = await listProjectFiles(task.cwd, LEGACY_FILE_TREE_LIMIT + 1);
+    const truncated = entries.length > LEGACY_FILE_TREE_LIMIT;
+    if (truncated) entries.pop();
+    const result = { entries, truncated };
+    this.emit(taskId, "files.tree", result);
+    return result;
   }
 
   private async filePreview(
@@ -1189,7 +1186,8 @@ export class TaskService {
     remember?: boolean,
   ): Promise<{ ok: true }> {
     const pending = this.supervisor.getApproval(requestId);
-    if (allow && pending) {
+    if (!pending || pending.taskId !== taskId) throw new Error("这条确认已经失效");
+    if (allow) {
       await this.checkpointMutation(taskId, pending);
       if (remember) await this.remembered.remember(pending);
     }
@@ -1198,20 +1196,19 @@ export class TaskService {
     return { ok: true };
   }
 
-  private async applyStoredPolicy(taskId: string, approval: import("@qingzhou/protocol").ApprovalRequest): Promise<void> {
+  private automaticApproval(taskId: string, approval: ApprovalRequest): Promise<boolean> | null {
     const task = this.store.get(taskId);
-    if (!task) return;
+    if (!task || task.archivedAt) return Promise.resolve(false);
     const policy = effectiveApprovalPolicy(task.mode ?? "agent", task.approvalPolicy ?? "auto");
     let decision = approvalDecision(policy, approval);
     if (decision === null && this.remembered.match(approval)) decision = true;
-    if (decision === null) return;
-    if (decision) await this.checkpointMutation(taskId, approval);
-    this.supervisor.respondApproval(approval.requestId, decision);
+    if (decision === null) return null;
+    return decision ? this.checkpointMutation(taskId, approval).then(() => true) : Promise.resolve(false);
   }
 
   private async checkpointMutation(
     taskId: string,
-    approval: import("@qingzhou/protocol").ApprovalRequest,
+    approval: ApprovalRequest,
   ): Promise<void> {
     if (approval.toolName !== "write" && approval.toolName !== "edit") return;
     const task = this.store.get(taskId);
@@ -1761,16 +1758,35 @@ export class TaskService {
   }
 
   private async drainQueue(): Promise<void> {
-    while (this.queue.length > 0 && this.processSlotsUsed() < this.config.maxProcesses) {
-      const nextId = this.queue.shift();
-      if (!nextId) break;
-      const task = this.store.get(nextId);
-      if (!task || task.archivedAt) continue;
-      try {
-        await this.startBoot(nextId);
-      } catch {
-        // boot records error state
+    if (this.drainingQueue || this.disposed || !this.queue.length) return;
+    this.drainingQueue = true;
+    try {
+      while (this.queue.length) {
+        const nextId = this.queue[0]!;
+        const next = this.store.get(nextId);
+        if (!next || next.archivedAt) { this.queue.shift(); continue; }
+        if (this.processSlotsUsed() < this.config.maxProcesses) {
+          this.queue.shift();
+          void this.startBoot(nextId).catch(() => undefined);
+          continue;
+        }
+        const idle = this.supervisor.listWarmIdle(this.activeTaskId ?? undefined).find(({ taskId }) =>
+          !this.booting.has(taskId) && this.store.get(taskId)?.status === "idle" && !this.workItems.activeRunForTask(taskId),
+        );
+        if (!idle) return;
+        // Let a selected saved conversation reclaim an idle slot immediately. For
+        // bursts of new tasks, retry when the warm process's startup grace expires.
+        const waitMs = next.sessionPath && next.id === this.activeTaskId ? 0 : idle.lastUsedAt + 3_000 - Date.now();
+        if (waitMs > 0) {
+          clearTimeout(this.queueWakeup);
+          this.queueWakeup = setTimeout(() => { void this.drainQueue(); }, waitMs);
+          return;
+        }
+        const stopping = this.supervisor.stop(idle.taskId);
+        await Promise.all([stopping, this.apply(idle.taskId, "evict")]);
       }
+    } finally {
+      this.drainingQueue = false;
     }
   }
 
@@ -1837,7 +1853,7 @@ export class TaskService {
       ) {
         this.emit(taskId, "notification.shown", { message: "回复完成", notifyType: "info" });
       }
-      void this.onWorkItemSettled(taskId).catch((error) => {
+      void this.onWorkItemSettled(taskId).then(() => this.drainQueue()).catch((error) => {
         this.emit(taskId, "server.error", { code: "workItem.settle", message: humanizeUserFacingError(error) });
       });
     }
@@ -1846,6 +1862,7 @@ export class TaskService {
       this.emit(taskId, "server.error", { code: "task.error", message: failure });
       this.emit(taskId, "notification.shown", { message: failure, notifyType: "error" });
     }
+    if (status === "idle") void this.drainQueue();
     return next;
   }
 

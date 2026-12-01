@@ -1,8 +1,12 @@
 import { ChevronRight, Folder } from "lucide-react";
-import { fileKindBadge, type FileTreeNode, type GitFileMark } from "../../lib/inspector-files";
+import { useEffect, useState } from "react";
+import type { ProjectFileEntry } from "@qingzhou/protocol";
+import { fileKindBadge, type GitFileMark } from "../../lib/inspector-files";
+import { readProjectFiles } from "../../lib/project-files";
 
 type Props = {
-  nodes: FileTreeNode[];
+  taskId: string;
+  directory?: string;
   expanded: ReadonlySet<string>;
   selectedPath?: string | null;
   gitMarks?: ReadonlyMap<string, GitFileMark>;
@@ -18,7 +22,8 @@ const toneClass: Record<GitFileMark["tone"], string> = {
 };
 
 export function FileTree({
-  nodes,
+  taskId,
+  directory = "",
   expanded,
   selectedPath,
   gitMarks,
@@ -26,6 +31,25 @@ export function FileTree({
   onOpenFile,
   depth = 0,
 }: Props) {
+  const [nodes, setNodes] = useState<ProjectFileEntry[]>([]);
+  const [after, setAfter] = useState<string>();
+  const [next, setNext] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  useEffect(() => {
+    const controller = new AbortController();
+    setStatus("loading");
+    readProjectFiles(taskId, { mode: "directory", directory, after }, controller.signal)
+      .then((page) => {
+        if (controller.signal.aborted) return;
+        setNodes((current) => after ? [...current, ...page.entries] : page.entries);
+        setNext(page.next);
+        setStatus("ready");
+      })
+      .catch(() => { if (!controller.signal.aborted) setStatus("error"); });
+    return () => controller.abort();
+  }, [taskId, directory, after, attempt]);
+
   return (
     <ul className={depth === 0 ? "py-1 text-[12px]" : undefined} role={depth === 0 ? "tree" : "group"}>
       {nodes.map((node) => {
@@ -66,9 +90,10 @@ export function FileTree({
                 />
               ) : null}
             </button>
-            {node.kind === "dir" && open && node.children.length > 0 ? (
+            {node.kind === "dir" && open ? (
               <FileTree
-                nodes={node.children}
+                taskId={taskId}
+                directory={node.path}
                 expanded={expanded}
                 selectedPath={selectedPath}
                 gitMarks={gitMarks}
@@ -80,6 +105,14 @@ export function FileTree({
           </li>
         );
       })}
+      {status === "loading" ? <li className="p-2 text-mute" role="status">正在读取…</li> : null}
+      {status === "error" ? (
+        <li><button className="pressable p-2 text-accent" onClick={() => setAttempt((value) => value + 1)}>读取失败，重试</button></li>
+      ) : null}
+      {status === "ready" && !nodes.length ? <li className="p-2 text-mute">空文件夹</li> : null}
+      {status === "ready" && next ? (
+        <li><button className="pressable p-2 text-accent" onClick={() => setAfter(next)}>加载更多</button></li>
+      ) : null}
     </ul>
   );
 }

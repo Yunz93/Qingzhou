@@ -1,3 +1,4 @@
+import { isImeKey } from "../../lib/composer-input";
 import { useEffect, useState } from "react";
 
 export type MentionItem = {
@@ -29,7 +30,7 @@ export function MentionMenu({ items, label, onPick, onNavigate, onDismiss }: Pro
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (items.length === 0) return;
+      if (items.length === 0 || isImeKey(event)) return;
       if (event.key === "ArrowDown") {
         event.preventDefault();
         setIndex((current) => (current + 1) % items.length);
@@ -68,6 +69,7 @@ export function MentionMenu({ items, label, onPick, onNavigate, onDismiss }: Pro
             <button
               type="button"
               className={`pressable mention-item ${itemIndex === safeIndex ? "mention-item-active" : ""}`}
+              onMouseDown={(event) => event.preventDefault()}
               onMouseEnter={() => setIndex(itemIndex)}
               onClick={() => onPick(item)}
             >

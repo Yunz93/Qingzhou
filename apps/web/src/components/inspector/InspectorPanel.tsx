@@ -11,7 +11,7 @@ import {
   type SkillUpdateCheckResult,
   type SkillUpdateItem,
 } from "@qingzhou/protocol";
-import { ancestorDirs, buildFileTree, gitMarksByPath, gitPatchesForEntry, type InspectorFileEntry } from "../../lib/inspector-files";
+import { ancestorDirs, gitMarksByPath, gitPatchesForEntry } from "../../lib/inspector-files";
 import { FileTree } from "./FileTree";
 import { FilePreview } from "./FilePreview";
 import { DiffView } from "../diff/DiffView";
@@ -25,7 +25,6 @@ import { InspectorPackageCenter } from "./InspectorPackageCenter";
 type Tab = "files" | "git" | "term" | "browser" | "resources";
 type ResourceTab = "rules" | "skills" | "plugins";
 
-type FileEntry = InspectorFileEntry;
 type GitSnapshot = {
   isRepo?: boolean;
   branch: string | null;
@@ -36,13 +35,11 @@ type GitSnapshot = {
 type Props = {
   taskId?: string | null;
   cwd?: string | null;
-  files: FileEntry[];
   preview: FilePreviewPayload | null;
   git: GitSnapshot | null;
   resources?: PiResources | null;
   gitDiff?: string | null;
   onReadFile: (path: string) => void;
-  onLoadTree: () => void;
   onLoadGit: () => void;
   onLoadResources?: () => void;
   onReloadResources?: () => void;
@@ -59,7 +56,6 @@ type Props = {
   onLoadPackageCatalog?: () => Promise<{ items: PiPackageCatalogItem[] }>;
   onCheckSkillUpdates?: () => Promise<SkillUpdateCheckResult>;
   onUpdateSkills?: (paths?: string[]) => Promise<SkillUpdateApplyResult>;
-  drawer?: boolean;
   pinned?: boolean;
   onPinToggle?: () => void;
   onClose?: () => void;
@@ -73,13 +69,11 @@ function isNewGitEntry(status: string): boolean {
 export function InspectorPanel({
   taskId = null,
   cwd = null,
-  files,
   preview,
   git,
   resources = null,
   gitDiff = null,
   onReadFile,
-  onLoadTree,
   onLoadGit,
   onLoadResources,
   onCreateAgents,
@@ -95,14 +89,13 @@ export function InspectorPanel({
   onLoadPackageCatalog,
   onCheckSkillUpdates,
   onUpdateSkills,
-  drawer,
   pinned = false,
   onPinToggle,
   onClose,
 }: Props) {
   const [tab, setTab] = useState<Tab>("files");
   const [resourceTab, setResourceTab] = useState<ResourceTab>("rules");
-  const [awaitingTree, setAwaitingTree] = useState(files.length === 0);
+  const [treeRevision, setTreeRevision] = useState(0);
   const [commitOpen, setCommitOpen] = useState(false);
   const [restoreAllOpen, setRestoreAllOpen] = useState(false);
   const [commitMessage, setCommitMessage] = useState("");
@@ -123,10 +116,8 @@ export function InspectorPanel({
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState("");
   const skillAutoChecked = useRef(false);
-  const onLoadTreeRef = useRef(onLoadTree);
   const onLoadGitRef = useRef(onLoadGit);
   const onLoadResourcesRef = useRef(onLoadResources);
-  onLoadTreeRef.current = onLoadTree;
   onLoadGitRef.current = onLoadGit;
   onLoadResourcesRef.current = onLoadResources;
 
@@ -145,18 +136,9 @@ export function InspectorPanel({
 
   useEffect(() => {
     if (tab !== "files" && tab !== "git") return;
-    setAwaitingTree(true);
-    if (tab === "files") onLoadTreeRef.current();
     onLoadGitRef.current();
-    const timer = window.setTimeout(() => setAwaitingTree(false), 600);
-    return () => window.clearTimeout(timer);
   }, [taskId, tab]);
 
-  useEffect(() => {
-    if (files.length > 0) setAwaitingTree(false);
-  }, [files]);
-
-  const fileTree = useMemo(() => buildFileTree(files), [files]);
   const gitMarks = useMemo(() => gitMarksByPath(git?.entries ?? []), [git?.entries]);
   const gitPatches = useMemo(() => parseGitPatch(gitDiff ?? ""), [gitDiff]);
   const gitTotals = useMemo(() => {
@@ -306,7 +288,7 @@ export function InspectorPanel({
   return (
     <>
     <aside
-      className={`material-sidebar flex h-full w-full shrink-0 flex-col border-l border-line ${drawer ? "shadow-dialog" : ""}`}
+      className="material-sidebar flex h-full w-full shrink-0 flex-col border-l border-line"
       aria-label="详情"
     >
       <div className="flex items-center gap-1 border-b border-line px-2 py-1">
@@ -318,8 +300,8 @@ export function InspectorPanel({
               className={`pressable h-6 min-h-6 shrink-0 whitespace-nowrap rounded-md px-1.5 text-[11px] font-medium ${tab === item ? "bg-fill-strong text-ink" : "hover-fill text-mute"}`}
               onClick={() => {
                 setTab(item);
-                if (item === "files") {
-                  onLoadTree();
+                if (item === "files" && tab === item) {
+                  setTreeRevision((revision) => revision + 1);
                   onLoadGit();
                 }
                 if (item === "git") {
@@ -347,7 +329,7 @@ export function InspectorPanel({
             className="pressable icon-btn"
             aria-label={pinned ? "取消固定详情" : "固定详情"}
             aria-pressed={pinned}
-            title={pinned ? "取消固定" : "固定在右侧"}
+            title={pinned ? "取消固定" : "固定右栏，下次进入对话时保持展开"}
             onClick={onPinToggle}
           >
             {pinned ? <Pin size={14} /> : <PinOff size={14} />}
@@ -362,72 +344,65 @@ export function InspectorPanel({
       <div className={`min-h-0 flex-1 ${tab === "files" || tab === "term" || tab === "browser" || tab === "resources" ? "flex flex-col overflow-hidden" : "overflow-y-auto p-3"}`}>
         {tab === "files" ? (
           <div className="flex min-h-0 flex-1 flex-col">
-            {awaitingTree && fileTree.length === 0 && !preview ? (
-              <InspectorSkeleton />
-            ) : fileTree.length === 0 && !preview ? (
-              <p className="p-3 text-sm text-mute">这个文件夹里还没有可预览的文件。</p>
-            ) : (
-              <>
-                <div className="flex h-8 shrink-0 items-center gap-1 border-b border-line px-1.5">
-                  <span className="min-w-0 flex-1 truncate text-[12px] text-ink">
-                    {preview?.path.replaceAll("\\", "/").split("/").pop() || "文件"}
-                  </span>
-                  {preview?.truncated ? <span className="shrink-0 pr-1.5 text-[11px] text-mute">已截断</span> : null}
-                  {fileTree.length > 0 ? (
-                    <button
-                      type="button"
-                      className="pressable icon-btn"
-                      aria-label={treeOpen ? "隐藏文件树" : "显示文件树"}
-                      aria-expanded={treeOpen}
-                      title={treeOpen ? "隐藏文件树" : "显示文件树"}
-                      onClick={() => setTreeOpen((open) => !open)}
-                    >
-                      {treeOpen ? <PanelRightClose size={14} /> : <PanelRight size={14} />}
-                    </button>
-                  ) : null}
-                </div>
-                <div className="relative min-h-0 flex-1 overflow-hidden">
-                  {preview ? (
-                    <FilePreview
-                      path={preview.path}
-                      content={preview.content}
-                      language={preview.language}
-                      truncated={preview.truncated}
-                      kind={preview.kind}
-                      mimeType={preview.mimeType}
-                      dataUrl={preview.dataUrl}
-                      chrome={false}
+            <div className="flex h-8 shrink-0 items-center gap-1 border-b border-line px-1.5">
+              <span className="min-w-0 flex-1 truncate text-[12px] text-ink">
+                {preview?.path.replaceAll("\\", "/").split("/").pop() || "文件"}
+              </span>
+              {preview?.truncated ? <span className="shrink-0 pr-1.5 text-[11px] text-mute">已截断</span> : null}
+              {taskId ? (
+                <button
+                  type="button"
+                  className="pressable icon-btn"
+                  aria-label={treeOpen ? "隐藏文件树" : "显示文件树"}
+                  aria-expanded={treeOpen}
+                  title={treeOpen ? "隐藏文件树" : "显示文件树"}
+                  onClick={() => setTreeOpen((open) => !open)}
+                >
+                  {treeOpen ? <PanelRightClose size={14} /> : <PanelRight size={14} />}
+                </button>
+              ) : null}
+            </div>
+            <div className="relative min-h-0 flex-1 overflow-hidden">
+              {preview ? (
+                <FilePreview
+                  path={preview.path}
+                  content={preview.content}
+                  language={preview.language}
+                  truncated={preview.truncated}
+                  kind={preview.kind}
+                  mimeType={preview.mimeType}
+                  dataUrl={preview.dataUrl}
+                  chrome={false}
+                />
+              ) : (
+                <p className="p-3 text-sm text-mute">选择文件</p>
+              )}
+              {treeOpen && taskId ? (
+                <aside
+                  className="slide-in-right absolute inset-y-0 right-0 z-10 flex w-[168px] flex-col border-l border-line bg-surface"
+                  aria-label="文件树"
+                >
+                  <div className="min-h-0 flex-1 overflow-auto px-0.5">
+                    <FileTree
+                      key={taskId + ":" + treeRevision}
+                      taskId={taskId}
+                      expanded={expandedDirs}
+                      selectedPath={preview?.path}
+                      gitMarks={gitMarks}
+                      onToggleDir={(path) => {
+                        setExpandedDirs((current) => {
+                          const next = new Set(current);
+                          if (next.has(path)) next.delete(path);
+                          else next.add(path);
+                          return next;
+                        });
+                      }}
+                      onOpenFile={onReadFile}
                     />
-                  ) : (
-                    <p className="p-3 text-sm text-mute">选择文件</p>
-                  )}
-                  {treeOpen && fileTree.length > 0 ? (
-                    <aside
-                      className="slide-in-right absolute inset-y-0 right-0 z-10 flex w-[168px] flex-col border-l border-line bg-surface"
-                      aria-label="文件树"
-                    >
-                      <div className="min-h-0 flex-1 overflow-auto px-0.5">
-                        <FileTree
-                          nodes={fileTree}
-                          expanded={expandedDirs}
-                          selectedPath={preview?.path}
-                          gitMarks={gitMarks}
-                          onToggleDir={(path) => {
-                            setExpandedDirs((current) => {
-                              const next = new Set(current);
-                              if (next.has(path)) next.delete(path);
-                              else next.add(path);
-                              return next;
-                            });
-                          }}
-                          onOpenFile={onReadFile}
-                        />
-                      </div>
-                    </aside>
-                  ) : null}
-                </div>
-              </>
-            )}
+                  </div>
+                </aside>
+              ) : null}
+            </div>
           </div>
         ) : null}
         {tab === "git" ? (

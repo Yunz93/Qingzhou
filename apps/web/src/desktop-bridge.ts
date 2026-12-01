@@ -1,5 +1,6 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow, type Theme } from "@tauri-apps/api/window";
 
 export type WebPreviewAction = "open" | "back" | "forward" | "reload";
 export type DesktopUiChange = { key: string; value: string | null };
@@ -9,6 +10,7 @@ export type QingzhouDesktopApi = {
   isDesktop: true;
   kind: "tauri";
   platform: "darwin" | "win32" | "linux" | string;
+  setTheme: (theme: Theme) => Promise<void>;
   ensureBackend?: (changes: DesktopUiChange[]) => Promise<boolean>;
   pickFolder: (defaultPath?: string) => Promise<string | null>;
   openPath?: (filePath: string) => Promise<string>;
@@ -49,6 +51,7 @@ const tauriDesktop: QingzhouDesktopApi = {
   isDesktop: true,
   kind: "tauri",
   get platform() { return systemPlatform(window.navigator.userAgent); },
+  setTheme: (theme) => getCurrentWindow().setTheme(theme),
   async ensureBackend(changes) {
     const response = await fetch("/api/session", { method: "HEAD", signal: AbortSignal.timeout(3000) }).catch(() => null);
     return invoke("ensure_backend", { renew: response?.status === 401, changes });

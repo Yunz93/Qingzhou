@@ -28,6 +28,14 @@ export async function repositoryInfo(cwd: string): Promise<{ repository: string;
   return { repository, commonDir, branch, head, branches: branches.split("\n").filter(Boolean), dirty };
 }
 
+export async function workspaceStatus(cwd: string): Promise<{ head: string; dirty: boolean; error: null }> {
+  const raw = await workflowGit(cwd, ["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=normal"]);
+  const records = raw.split("\0");
+  const head = records.find((entry) => entry.startsWith("# branch.oid "))?.slice("# branch.oid ".length);
+  if (!head || !/^[a-f0-9]{40,64}$/.test(head)) throw new Error("无法读取工作区提交");
+  return { head, dirty: records.some((entry) => entry && !entry.startsWith("# ")), error: null };
+}
+
 export async function changedPaths(cwd: string): Promise<string[]> {
   const raw = await workflowGit(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
   const entries = raw.split("\0");

@@ -3,10 +3,14 @@ import { mkdirSync, writeFileSync, existsSync, rmSync, readFileSync } from "node
 import path from "node:path";
 
 const project = path.join(process.cwd(), ".qingzhou-test", "e2e-project");
+const toolsProject = path.join(project, "tools-sidebar");
 const home = path.join(process.cwd(), ".qingzhou-test", "e2e-home");
 
 test.beforeAll(() => {
   mkdirSync(project, { recursive: true });
+  mkdirSync(toolsProject, { recursive: true });
+  writeFileSync(path.join(toolsProject, "README.md"), "# 项目说明\n\n本周任务是整理首页文案。\n");
+  writeFileSync(path.join(toolsProject, "会议记录.md"), "# 会议记录\n\n周五核对修改。\n");
   mkdirSync(path.join(home, ".pi", "agent", "skills", "demo"), { recursive: true });
   mkdirSync(path.join(home, ".pi", "agent", "extensions"), { recursive: true });
   mkdirSync(path.join(home, ".pi", "agent", "sessions", "e2e"), { recursive: true });
@@ -276,7 +280,7 @@ test("pi mvp settings, skills, resume, and runtime controls", async ({ page }) =
   await expect(page.getByRole("complementary", { name: "详情" }).getByText("demo-ext")).toBeVisible();
   await page.getByRole("button", { name: "技能" }).click();
   await expect(page.getByRole("complementary", { name: "详情" }).getByText("没有可更新的系统技能。")).toBeVisible();
-  await page.getByRole("button", { name: "文件" }).click();
+  await page.getByRole("complementary", { name: "详情" }).getByRole("button", { name: "文件", exact: true }).click();
   await page.getByRole("button", { name: "资源" }).click();
   await expect(page.getByRole("complementary", { name: "详情" }).getByText("没有可更新的系统技能。")).toBeVisible();
   await page.getByRole("button", { name: "插件" }).click();
@@ -371,7 +375,7 @@ async function chooseTypePath(page: import("@playwright/test").Page): Promise<vo
   await page.getByRole("button", { name: "输入路径" }).click();
 }
 
-async function createTask(page: import("@playwright/test").Page, title: string): Promise<void> {
+async function createTask(page: import("@playwright/test").Page, title: string, cwd = project): Promise<void> {
   await page.goto("/");
   await expect(page.getByRole("complementary", { name: "会话" })).toBeVisible();
   const leftoverDialog = page.locator(".dialog-scrim");
@@ -405,7 +409,7 @@ async function createTask(page: import("@playwright/test").Page, title: string):
   }
   await page.getByRole("button", { name: "新对话" }).click();
   await chooseTypePath(page);
-  await page.getByLabel("工作文件夹").fill(project);
+  await page.getByLabel("工作文件夹").fill(cwd);
   await page.getByLabel("标题").fill(title);
   await page.getByRole("button", { name: "创建对话" }).click();
   await expect(page.getByRole("dialog", { name: "新对话", exact: true })).toHaveCount(0);
@@ -762,9 +766,9 @@ test("pasting one image attaches a single preview", async ({ page }) => {
   await expectPreviewAboveInput(page);
 });
 
-test("navigation can be docked and the tool panel embeds a terminal", async ({ page }) => {
+test("navigation can be docked and workspace tools stay pinned to the right", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await createTask(page, "Pin term task");
+  await createTask(page, "整理项目文案", toolsProject);
   const sessions = page.getByRole("complementary", { name: "会话", exact: true });
   await sessions.getByRole("button", { name: "取消固定会话列表" }).click();
   const openNav = page.getByRole("button", { name: "打开导航" });
@@ -773,13 +777,63 @@ test("navigation can be docked and the tool panel embeds a terminal", async ({ p
   await sessions.getByRole("button", { name: "固定会话列表", exact: true }).click();
   await expect(sessions).toBeVisible();
 
-  await page.getByRole("button", { name: "工作区工具" }).click();
-  const tools = page.getByRole("region", { name: "辅助工具" });
+  const composer = page.locator(".composer-well");
+  const inputBottom = await composer.evaluate((element) => element.getBoundingClientRect().bottom);
+  const toggle = page.getByRole("button", { name: "工作区工具", exact: true });
+  await toggle.click();
+  const tools = page.getByRole("complementary", { name: "详情", exact: true });
   await tools.getByRole("button", { name: "固定详情", exact: true }).click();
+  await tools.getByRole("tree").getByText("README.md", { exact: true }).click();
+  await expect(tools.getByText("本周任务是整理首页文案。", { exact: true })).toBeVisible();
+  expect(await composer.evaluate((element) => element.getBoundingClientRect().bottom)).toBeCloseTo(inputBottom, 0);
+  await page.screenshot({ animations: "disabled", path: testInfo.outputPath("workspace-tools-1280.png") });
   await tools.getByRole("button", { name: "终端", exact: true }).click();
   await expect(tools.getByLabel("终端")).toBeVisible();
   await page.reload();
   await expect(tools.getByRole("button", { name: "取消固定详情", exact: true })).toBeVisible();
+  const timeline = await page.getByRole("main").boundingBox();
+  const panel = await tools.boundingBox();
+  expect(timeline).toBeTruthy();
+  expect(panel).toBeTruthy();
+  expect(panel!.x).toBeGreaterThanOrEqual(timeline!.x + timeline!.width - 1);
+  expect(panel!.y).toBeLessThanOrEqual(timeline!.y);
+  expect(panel!.y + panel!.height).toBeGreaterThanOrEqual(timeline!.y + timeline!.height);
+  await toggle.click();
+  await expect(tools).toBeHidden();
+  await page.reload();
+  await expect(toggle).toBeVisible();
+  await expect(tools).toBeHidden();
+});
+
+test("workspace tools open in a right-hand drawer at the minimum desktop width", async ({ page }, testInfo) => {
+  await createTask(page, "核对项目说明", toolsProject);
+  await page.setViewportSize({ width: 533, height: 600 });
+  const input = page.getByLabel("输入消息", { exact: true });
+  const draft = "打开文件前保留这段草稿";
+  await input.fill(draft);
+  const toggle = page.getByRole("button", { name: "工作区工具", exact: true });
+  const drawer = page.getByRole("dialog").filter({ has: page.getByRole("complementary", { name: "详情", exact: true }) });
+  await toggle.click();
+  await expect(drawer).toHaveAttribute("aria-modal", "true");
+  const bounds = await drawer.boundingBox();
+  expect(bounds).toBeTruthy();
+  expect(bounds!.x).toBeGreaterThan(0);
+  expect(bounds!.x + bounds!.width).toBeCloseTo(533, 0);
+  expect(bounds!.height).toBeGreaterThan(500);
+  await drawer.getByRole("tree").getByText("README.md", { exact: true }).click();
+  await expect(drawer.getByText("本周任务是整理首页文案。", { exact: true })).toBeVisible();
+  await page.screenshot({ animations: "disabled", path: testInfo.outputPath("workspace-tools-533.png") });
+  await drawer.getByRole("button", { name: "文件", exact: true }).focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect.poll(() => drawer.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await expect(toggle).toBeFocused();
+  await expect(input).toHaveValue(draft);
+  await toggle.press("Enter");
+  await drawer.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(drawer).toBeHidden();
+  await expect(toggle).toBeFocused();
 });
 
 test("projects are available from the workspace navigation", async ({ page }) => {
@@ -791,7 +845,7 @@ test("projects are available from the workspace navigation", async ({ page }) =>
   await expect(logo).toBeVisible();
   await expect.poll(() => logo.evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await expect(nav.getByRole("link", { name: "项目", exact: true })).toHaveAttribute("aria-current", "page");
-  await expect(nav.getByRole("button", { name: "添加项目", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^(新建|添加)项目$/ })).toBeVisible();
 });
 
 test("work titlebar theme and settings stay clickable", async ({ page }) => {
@@ -810,11 +864,12 @@ test("work titlebar theme and settings stay clickable", async ({ page }) => {
 test("work mode creates an objective and starts an agent run", async ({ page }) => {
   await page.goto("/board");
   await expect(page.getByRole("link", { name: "项目", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "添加项目", exact: true }).click();
+  await page.getByRole("button", { name: /^(新建|添加)项目$/ }).click();
   await page.getByRole("button", { name: "输入路径" }).click();
   await page.getByLabel("项目文件夹").fill(project);
   await page.getByLabel("项目名称").fill("E2E project");
   await page.getByRole("dialog", { name: "启动项目" }).getByRole("button", { name: "启动项目" }).click();
+  await expect(page.getByRole("complementary", { name: "墨问导航" }).getByRole("button", { name: "添加项目", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "新建任务" }).click();
   await page.getByLabel("标题").fill("Board e2e job");
   await page.getByLabel("目标说明").fill("echo from work mode");

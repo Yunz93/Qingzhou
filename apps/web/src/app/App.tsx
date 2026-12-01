@@ -7,6 +7,7 @@ import { DesktopMenuBridge } from "../components/desktop/DesktopMenuBridge";
 import { useAgentStore } from "../stores/agent-store";
 import { applyTheme, readTheme } from "../lib/theme";
 import { readDesktopUiError, retryDesktopUiState, subscribeDesktopUiError } from "../lib/desktop-ui-state";
+import { isEditableTarget } from "../lib/hotkeys";
 
 export function App() {
   const storageError = useSyncExternalStore(subscribeDesktopUiError, readDesktopUiError);
@@ -16,6 +17,22 @@ export function App() {
 
   useLayoutEffect(() => {
     applyTheme(readTheme());
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const pointerFocus = () => root.setAttribute("data-pointer-focus", "");
+    const keyboardFocus = (event: KeyboardEvent) => {
+      // Typing into a clicked field should keep its resting appearance.
+      if (event.key === "Tab" || !isEditableTarget(event.target)) root.removeAttribute("data-pointer-focus");
+    };
+    document.addEventListener("pointerdown", pointerFocus, true);
+    document.addEventListener("keydown", keyboardFocus, true);
+    return () => {
+      document.removeEventListener("pointerdown", pointerFocus, true);
+      document.removeEventListener("keydown", keyboardFocus, true);
+      root.removeAttribute("data-pointer-focus");
+    };
   }, []);
 
   useEffect(() => {

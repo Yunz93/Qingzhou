@@ -1,8 +1,8 @@
 import { ArchivedTasksDialog } from "../components/tasks/ArchivedTasksDialog";
-import { hasDialogLayer } from "../hooks/useDialogLayer";
+import { hasDialogLayer, useDialogLayer } from "../hooks/useDialogLayer";
 import { Component, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowUpRight, ClipboardList, CopyPlus, PanelBottom, PanelLeft, Pencil, Plus } from "lucide-react";
+import { ArrowUpRight, ClipboardList, CopyPlus, PanelLeft, PanelRight, Pencil, Plus } from "lucide-react";
 import { TaskSidebar } from "../components/tasks/TaskSidebar";
 import { ConversationTimeline } from "../components/timeline/ConversationTimeline";
 import { PromptComposer, type ComposerImage } from "../components/composer/PromptComposer";
@@ -77,6 +77,7 @@ class ConversationStartAction extends Component<ConversationStartProps, object, 
 
 function WorkbenchConversation({
   canRewrite,
+  historyStatus,
   error,
   onRetry,
   onOpenFile,
@@ -84,6 +85,7 @@ function WorkbenchConversation({
   onStarter,
 }: {
   canRewrite: boolean;
+  historyStatus: string | null;
   error: string | null;
   onRetry: (messageId: string, text: string) => void;
   onOpenFile: (filePath: string) => void;
@@ -92,6 +94,9 @@ function WorkbenchConversation({
 }) {
   const messages = useAgentStore((state) => state.messages);
   const tools = useAgentStore((state) => state.tools);
+  if (historyStatus && !messages.length) {
+    return <p role="status" className="pt-16 text-center text-[13px] text-mute">{historyStatus}</p>;
+  }
   return (
     <ConversationTimeline
       messages={messages}
@@ -118,7 +123,6 @@ export function WorkbenchLayout() {
   const thinkingLevels = useAgentStore((state) => state.thinkingLevels);
   const defaultModel = useAgentStore((state) => state.defaultModel);
   const stats = useAgentStore((state) => state.stats);
-  const files = useAgentStore((state) => state.fileEntries);
   const preview = useAgentStore((state) => state.filePreview);
   const commands = useAgentStore((state) => state.commands);
   const git = useAgentStore((state) => state.git);
@@ -158,6 +162,9 @@ export function WorkbenchLayout() {
     () => readUiFlag(RIGHT_PINNED_KEY, false) && readUiFlag(INSPECTOR_OPEN_KEY, false),
   );
   const isMd = useMediaQuery("(min-width: 768px)");
+  const toolsFitBesideChat = useMediaQuery("(min-width: 1100px)");
+  const inspectorRef = useRef<HTMLDivElement>(null);
+  const toolsButtonRef = useRef<HTMLButtonElement>(null);
   const compactHeader = useMediaQuery("(max-width: 639px)", false);
   const dockLeft = leftPinned && isMd;
   const overlayLeft = taskOpen && !dockLeft;
@@ -192,6 +199,15 @@ export function WorkbenchLayout() {
     () => tasks.find((item) => item.id === activeTaskId),
     [tasks, activeTaskId],
   );
+  const showInspector = Boolean(task) && inspectorOpen;
+  const toolsDrawerOpen = showInspector && !toolsFitBesideChat;
+  const closeInspector = useCallback(() => {
+    setInspectorOpen(false);
+    if (!toolsDrawerOpen && inspectorRef.current?.contains(document.activeElement)) {
+      toolsButtonRef.current?.focus({ preventScroll: true });
+    }
+  }, [toolsDrawerOpen]);
+  useDialogLayer(inspectorRef, closeInspector, toolsDrawerOpen);
   const linkedWorkItem = useMemo(
     () => (task ? workItems.find((item) => item.taskId === task.id) : undefined),
     [task, workItems],
@@ -301,17 +317,17 @@ export function WorkbenchLayout() {
     });
   }
 
-  function toggleRightPinned() {
-    setRightPinned((pinned) => {
-      const next = !pinned;
-      if (next) setInspectorOpen(true);
-      return next;
-    });
-  }
-
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isImeKey(event) || hasDialogLayer()) return;
+      if (event.defaultPrevented || isImeKey(event)) return;
+      const toolsShortcut = (event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "i";
+      if (hasDialogLayer()) {
+        if (toolsShortcut && toolsDrawerOpen && event.target instanceof Element && event.target.closest('[role="dialog"]') === inspectorRef.current) {
+          event.preventDefault();
+          closeInspector();
+        }
+        return;
+      }
       if (event.key === "Escape") {
         if (creating) {
           event.preventDefault();
@@ -333,8 +349,8 @@ export function WorkbenchLayout() {
           setTaskOpen(false);
           return;
         }
-        if (inspectorOpen && !rightPinned) {
-          setInspectorOpen(false);
+        if (showInspector && !rightPinned) {
+          closeInspector();
           return;
         }
         if (approval) {
@@ -377,9 +393,10 @@ export function WorkbenchLayout() {
         event.preventDefault();
         if (task) void socketClient.send("agent.abort", {}, task.id);
       }
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "i") {
+      if (task && toolsShortcut) {
         event.preventDefault();
-        setInspectorOpen((open) => !open);
+        if (showInspector) closeInspector();
+        else setInspectorOpen(true);
       }
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "b") {
         event.preventDefault();
@@ -402,7 +419,7 @@ export function WorkbenchLayout() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [abortRun, activeTaskId, approval, creating, editingTitle, inspectorOpen, interaction, navigate, paletteOpen, rightPinned, sidebarTasks, status, task, taskOpen, tasks]);
+  }, [abortRun, activeTaskId, approval, closeInspector, creating, editingTitle, interaction, navigate, paletteOpen, rightPinned, showInspector, sidebarTasks, status, task, taskOpen, tasks, toolsDrawerOpen]);
 
   async function renameTask(taskId: string, title: string) {
     const next = title.trim().slice(0, 200);
@@ -624,10 +641,6 @@ export function WorkbenchLayout() {
     });
   }
 
-  const requestFiles = useCallback(() => {
-    if (task) void socketClient.send("files.tree", {}, task.id);
-  }, [task]);
-
   const hasChanges = tools.some((tool) => tool.status === "succeeded" && (tool.toolName === "write" || tool.toolName === "edit"));
 
   function renderSidebar(onClose?: () => void) {
@@ -670,18 +683,15 @@ export function WorkbenchLayout() {
   function renderInspector() {
     return (
       <InspectorPanel
-        drawer={false}
         pinned={rightPinned}
-        onPinToggle={toggleRightPinned}
+        onPinToggle={toolsFitBesideChat ? () => setRightPinned((pinned) => !pinned) : undefined}
         taskId={task?.id ?? null}
         cwd={task?.cwd ?? null}
-        files={files}
         preview={preview}
         git={git}
         gitDiff={gitDiff}
         resources={resources}
-        onClose={() => setInspectorOpen(false)}
-        onLoadTree={() => task && void socketClient.send("files.tree", {}, task.id)}
+        onClose={closeInspector}
         onReadFile={(path) => task && void socketClient.send("files.read", { path }, task.id)}
         onLoadGit={() => {
           if (!task) return;
@@ -888,14 +898,19 @@ export function WorkbenchLayout() {
             <UpdateBanner />
             <ThemeToggle />
             {task ? <button
+              ref={toolsButtonRef}
               type="button"
               className="pressable icon-btn"
               aria-label="工作区工具"
-              title="工作区工具"
-              aria-pressed={inspectorOpen}
-              onClick={() => setInspectorOpen((open) => !open)}
+              title={showInspector ? "收起右侧工具栏" : "展开右侧工具栏"}
+              aria-expanded={showInspector}
+              aria-controls={showInspector ? "workbench-tools" : undefined}
+              onClick={(event) => {
+                event.currentTarget.focus({ preventScroll: true });
+                setInspectorOpen((open) => !open);
+              }}
             >
-              <PanelBottom size={15} />
+              <PanelRight size={16} aria-hidden="true" />
             </button> : null}
           </div>
         </WorkspaceToolbar>
@@ -996,6 +1011,9 @@ export function WorkbenchLayout() {
         >
           {task ? (
             <WorkbenchConversation
+              historyStatus={task.sessionPath && ["stopped", "queued", "booting"].includes(runtimeStatus)
+                ? (runtimeStatus === "queued" ? "等待空闲进程载入历史对话…" : "正在载入历史对话…")
+                : null}
               canRewrite={!linkedWorkItem && (status === "idle" || status === "stopped" || status === "error")}
               error={
                 status === "error"
@@ -1070,7 +1088,7 @@ export function WorkbenchLayout() {
             thinkingLevel={task.thinkingLevel ?? "off"}
             mode={task.mode ?? "agent"}
             approvalPolicy={task.approvalPolicy ?? "auto"}
-            files={files}
+            taskId={task.id}
             commands={commands}
             hasTurns={hasTurns}
             value={draft}
@@ -1093,7 +1111,6 @@ export function WorkbenchLayout() {
             }
             onImages={(files) => void uploadImages(files)}
             onRemoveImage={removeComposerImage}
-            onNeedFiles={requestFiles}
             images={composerImages}
             fastModeEnabled={runtime.fastModeEnabled}
             fastModeActive={runtime.fastModeActive}
@@ -1114,8 +1131,24 @@ export function WorkbenchLayout() {
             onFastMode={(enabled) => void socketClient.send("runtime.set", { fastMode: enabled }, task.id)}
           />
         ) : null}
-        {inspectorOpen ? <section aria-label="辅助工具" className="flex h-[min(38vh,360px)] min-h-36 shrink-0 border-t border-divider [&>aside]:w-full [&>aside]:border-0">{renderInspector()}</section> : null}
       </div>
+
+      {toolsDrawerOpen ? <div aria-hidden="true" className="fixed inset-0 z-30 bg-ink/20" onClick={closeInspector} /> : null}
+      {showInspector ? (
+        <div
+          ref={inspectorRef}
+          id="workbench-tools"
+          role={toolsDrawerOpen ? "dialog" : "region"}
+          aria-modal={toolsDrawerOpen || undefined}
+          aria-label="辅助工具"
+          tabIndex={-1}
+          className={toolsDrawerOpen
+            ? "fixed inset-y-0 right-0 z-40 w-[min(420px,calc(100%-24px))] bg-canvas shadow-dialog"
+            : "h-full w-[clamp(360px,32vw,520px)] shrink-0"}
+        >
+          {renderInspector()}
+        </div>
+      ) : null}
 
       {overlayLeft ? (
         <WorkspaceDrawer onClose={() => setTaskOpen(false)}>{renderSidebar(() => setTaskOpen(false))}</WorkspaceDrawer>

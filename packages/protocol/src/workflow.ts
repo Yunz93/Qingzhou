@@ -151,6 +151,8 @@ export type WorkflowProjectState = WorkflowState & {
   workspaceStates: Record<string, { head: string | null; dirty: boolean; error: string | null }>;
 };
 
+export type WorkflowStateRead = (WorkflowProjectState & { version?: string }) | { unchanged: true; version: string };
+
 export const ACTIVE_INTEGRATIONS = ["queued", "preparing", "conflicts", "verifying", "ready", "merging"] as const;
 
 /** Only real command evidence at the current tree/config can satisfy required checks. */

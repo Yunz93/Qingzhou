@@ -1,18 +1,48 @@
 import { expect, test, type Page } from "@playwright/test";
 import path from "node:path";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 
-async function createConversation(page: Page) {
+async function createConversation(page: Page, title = "对话阅读排版") {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/");
   await page.getByRole("button", { name: "新对话", exact: true }).click();
   await page.getByRole("button", { name: "输入路径", exact: true }).click();
   await page.getByLabel("工作文件夹", { exact: true }).fill(path.join(process.cwd(), ".qingzhou-test/e2e-project"));
-  await page.getByLabel("标题", { exact: true }).fill("对话阅读排版");
+  await page.getByLabel("标题", { exact: true }).fill(title);
   await page.getByRole("button", { name: "创建对话", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "新对话", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("complementary", { name: "会话", exact: true }).getByRole("button").filter({ hasText: "对话阅读排版" }).first()).toContainText("就绪");
+  await expect(page.getByRole("complementary", { name: "会话", exact: true }).getByRole("button").filter({ hasText: title }).first()).toContainText("就绪");
 }
+
+test("restored long histories remain searchable and switching back restores the other draft", async ({ page }) => {
+  const shortTitle = "继续编辑短草稿";
+  const longTitle = "待查的长历史";
+  const sessions = path.resolve(".qingzhou-test/e2e-home/.pi/agent/sessions/rendering");
+  await mkdir(sessions, { recursive: true });
+  const records = [
+    { type: "session", id: "long-history", cwd: path.resolve(".qingzhou-test/e2e-project") },
+    { type: "session_info", name: longTitle },
+    ...Array.from({ length: 160 }, (_, index) => ({
+      type: "message",
+      message: { role: index % 2 ? "assistant" : "user", content: [{ type: "text", text: `历史段落（${index}）` }], timestamp: 1700000000000 + index },
+    })),
+  ];
+  await writeFile(path.join(sessions, "long-history.jsonl"), records.map((record) => JSON.stringify(record)).join("\n"));
+  await createConversation(page, shortTitle);
+  await page.getByLabel("输入消息", { exact: true }).fill("等我回来继续写");
+  await page.getByRole("button", { name: "新对话", exact: true }).click();
+  await page.getByText("继续已有会话", { exact: true }).click();
+  await page.getByRole("dialog").getByText(longTitle, { exact: true }).click();
+  const log = page.getByRole("log");
+  await expect(log.getByText("历史段落（159）", { exact: true })).toBeVisible();
+  await page.keyboard.press("Control+f");
+  await page.getByLabel("在对话中查找").fill("历史段落（0）");
+  await expect(log.locator(".conversation-search-hit")).toBeInViewport();
+  await page.getByRole("complementary", { name: "会话", exact: true }).getByTitle(shortTitle, { exact: true }).click();
+  await expect(page.getByLabel("输入消息", { exact: true })).toHaveValue("等我回来继续写");
+  await expect(log.getByRole("search")).toHaveCount(0);
+  await expect(log.getByText("历史段落（0）", { exact: true })).toHaveCount(0);
+});
 
 test("conversation keeps Markdown structure while streaming and makes rich replies readable", async ({ page }, testInfo) => {
   await createConversation(page);

@@ -31,7 +31,10 @@ export const clientCommandSchema = z.discriminatedUnion("type", [
   z.object({ ...commandBase, type: z.literal("workflow.documents.inspect"), payload: z.object({ projectId: z.string().uuid() }) }),
   z.object({ ...commandBase, type: z.literal("workflow.documents.configure"), payload: z.object({ projectId: z.string().uuid(), paths: documentPathsSchema }) }),
   z.object({ ...commandBase, type: z.literal("workflow.documents.import"), payload: z.object({ projectId: z.string().uuid() }) }),
-  z.object({ ...commandBase, operationId: z.string().uuid(), type: z.literal("workflow.cycle.start"), payload: z.object({ id: z.string().uuid(), maxRepairs: z.number().int().min(0).max(3) }) }),
+  z.object({ ...commandBase, operationId: z.string().uuid(), type: z.literal("workflow.cycle.start"), payload: z.object({
+    id: z.string().uuid(), maxRepairs: z.number().int().min(0).max(3),
+    expected: z.object({ scopeId: z.string().uuid(), prdId: z.string().uuid().nullable(), configRevision: z.number().int().positive() }).optional(),
+  }) }),
   z.object({ ...commandBase, type: z.literal("workflow.cycle.cancel"), payload: z.object({ id: z.string().uuid() }) }),
   z.object({ ...commandBase, type: z.literal("workflow.integration.review"), payload: z.object({ id: z.string().uuid(), candidate: z.string(), decision: z.enum(["compatible", "design_changed"]), note: z.string().trim().min(1).max(4000) }) }),
   z.object({ ...commandBase, type: z.literal("workflow.plan.begin"), payload: z.object({ id: z.string().uuid() }) }),
@@ -46,7 +49,7 @@ export const clientCommandSchema = z.discriminatedUnion("type", [
   z.object({ ...commandBase, type: z.literal("workflow.standard.inspect"), payload: z.object({ projectId: z.string().uuid() }) }),
   z.object({ ...commandBase, type: z.literal("workflow.standard.initialize"), payload: z.object({ projectId: z.string().uuid() }) }),
   z.object({ ...commandBase, type: z.literal("workflow.inspect"), payload: z.object({ projectId: z.string().uuid() }) }),
-  z.object({ ...commandBase, type: z.literal("workflow.state"), payload: z.object({ projectId: z.string().uuid() }) }),
+  z.object({ ...commandBase, type: z.literal("workflow.state"), payload: z.object({ projectId: z.string().uuid(), ifNoneMatch: z.string().regex(/^[a-f0-9]{64}$/).nullable().optional() }) }),
   z.object({ ...commandBase, type: z.literal("workflow.configure"), payload: z.object({
     projectId: z.string().uuid(), targetBranch: z.string().min(1).max(200),
     concurrency: z.number().int().min(1).max(16), checks: z.array(workflowCheckSchema).max(30),

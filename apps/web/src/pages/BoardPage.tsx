@@ -138,12 +138,13 @@ export function BoardPage() {
     navigate("/");
   }
 
-  function startItem(id: string) {
+  function startItem(id: string, propagateError = false) {
     setNotice(null);
     return socketClient.send("workItem.start", { id }).then(() => undefined).catch((error: unknown) => {
       const text = clientErrorMessage(error, "开始执行失败");
       if (text.includes("完善目标说明与验收标准")) setSearchParams((previous) => { previous.set("item", id); previous.set("panel", "scope"); return previous; });
       showError(error, "开始执行失败");
+      if (propagateError) throw error;
     });
   }
 
@@ -201,12 +202,12 @@ export function BoardPage() {
 
   const rail = (
     <WorkspaceRail section="projects" onClose={dockNavigation ? undefined : () => setNavigationOpen(false)}>
-      <div className="px-2.5 py-2">
+      {projects.length > 0 && <div className="px-2.5 py-2">
         <div className="flex items-center justify-between px-2.5 text-xs text-mute"><h2>项目列表</h2><button className="pressable icon-btn" aria-label="添加项目" title="添加项目" onClick={() => { setNavigationOpen(false); setCreatingProject(true); }}><Plus size={14} /></button></div>
         {projects.map((entry) => <button key={entry.id} type="button" aria-current={entry.id === project?.id ? "page" : undefined}
           className={`flex min-h-10 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-sm ${entry.id === project?.id ? "bg-accent-soft text-accent" : "hover:bg-fill"}`}
           onClick={() => selectProject(entry.id)}><FolderGit2 size={14} className="shrink-0" /><span className="truncate">{entry.name}</span></button>)}
-      </div>
+      </div>}
     </WorkspaceRail>
   );
 
@@ -237,7 +238,7 @@ export function BoardPage() {
       <main id="main-content" className={openWorkroom ? "flex min-h-0 flex-1 flex-col" : "min-h-0 flex-1 overflow-y-auto"}>
         {openWorkroom && openedDetails && workflow.state && project ? (
           <RequirementWorkroom key={openedDetails.item.id} details={openedDetails} state={workflow.state} items={projectItems} projectName={project.name}
-            error={notice?.kind === "error" ? notice.text : undefined} onClose={closeDetails} onSelect={openDetails} onRefresh={workflow.refresh} onStart={startItem} onStop={stopItem} onReopen={reopenItem} onOpenFull={openConversationFull}
+            error={notice?.kind === "error" ? notice.text : undefined} onClose={closeDetails} onSelect={openDetails} onRefresh={workflow.refresh} onStart={(id) => startItem(id, true)} onStop={stopItem} onReopen={reopenItem} onOpenFull={openConversationFull}
             onSave={(input) => socketClient.send("workItem.update", { id: openedDetails.item.id, ...input }).then(() => { setNotice(null); })} />
         ) : project ? (
           <div className={`mx-auto w-full px-4 pb-12 pt-4 ${workflow.state?.configs.length ? "workflow-project-container" : "max-w-[1040px]"}`}>
@@ -269,11 +270,11 @@ export function BoardPage() {
             /> : null}
           </div>
         ) : (
-          <div className="mx-auto flex h-full max-w-[720px] flex-col items-start px-6 pt-[min(20vh,112px)] sm:px-10">
-            <h1 className="text-xl font-semibold text-ink">还没有项目</h1>
+          <div className="project-empty gap-4">
+            <h1>还没有项目</h1>
             <button
               type="button"
-              className="pressable btn btn-primary mt-4"
+              className="pressable btn btn-primary"
               onClick={() => setCreatingProject(true)}
             >
               <Plus size={14} />新建项目

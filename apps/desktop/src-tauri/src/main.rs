@@ -72,6 +72,7 @@ async fn connect_workbench(
             .remote(format!("{origin}/*"))
             .permission("core:event:allow-listen")
             .permission("core:event:allow-unlisten")
+            .permission("core:window:allow-set-theme")
             .permission("allow-ensure-backend")
             .permission("allow-open-logs")
             .permission("allow-pick-folder")

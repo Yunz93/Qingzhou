@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as gitModule from "../../apps/server/src/tasks/workflow-git.ts";
 import * as workspaceFiles from "../../apps/server/src/tasks/workspace-files.ts";
-import { clientCommandSchema, requirementDesignPath, requirementFiles, verificationIsValid, type WorkItem, type WorkflowCheck } from "@qingzhou/protocol";
+import { clientCommandSchema, requirementDesignPath, requirementFiles, verificationIsValid, type WorkItem, type WorkflowProjectState, type WorkflowCheck } from "@qingzhou/protocol";
 import { WorkItemStore } from "../../apps/server/src/tasks/work-item-store.ts";
 import { WorkflowService } from "../../apps/server/src/tasks/workflow-service.ts";
 import { workflowGit as git } from "../../apps/server/src/tasks/workflow-git.ts";
@@ -108,6 +108,38 @@ describe("project requirement workflow with real Git", () => {
     expect((await f.service.state(f.project.id)).mainVerification?.status).toBe("passed");
     expect(f.service.store.state.events.filter((entry) => entry.type === "main.merged").map((entry) => entry.itemId)).toEqual([b.id, a.id]);
     expect(new Set(ia.includedItemIds)).toEqual(new Set([a.id, b.id]));
+  });
+
+  it("conditionally returns stable snapshots and detects external Git changes and unavailable worktrees", async () => {
+    const f = await fixture();
+    const a = await f.create("watched"); const work = await f.start(a); await f.finish(a);
+    const delivery = await f.deliver(a); const attempt = await f.integrate(delivery.id); await f.service.merge(attempt.id);
+    const read = async (ifNoneMatch: string | null) => await f.command("workflow.state", { projectId: f.project.id, ifNoneMatch }) as WorkflowProjectState & { version: string };
+    const first = await read(null);
+    expect(first.mainVerification?.status).toBe("passed");
+    expect(first.workspaceStates[a.id]).toEqual({ dirty: false, head: delivery.commit, error: null });
+    expect(first.baselineRelations?.[a.id]?.includedItemIds).toEqual([a.id]);
+    expect(await read(first.version)).toEqual({ unchanged: true, version: first.version });
+    await mkdir(path.join(work.cwd, "external"));
+    await writeFile(path.join(work.cwd, "external", "note.txt"), "change");
+    const dirty = await read(first.version);
+    expect(dirty.version).not.toBe(first.version);
+    expect(dirty.workspaceStates[a.id]?.dirty).toBe(true);
+    await git(f.repository, ["commit", "--allow-empty", "-m", "external"]);
+    const moved = await read(dirty.version);
+    expect(moved.head).not.toBe(first.head);
+    expect(moved.mainVerification).toBeNull();
+    expect(moved.baselineRelations?.[a.id]?.includedItemIds).toEqual([a.id]);
+    await git(f.repository, ["update-ref", "refs/heads/develop", f.baseline, moved.head!]);
+    const rewound = await read(moved.version);
+    expect(rewound.baselineRelations?.[a.id]).toEqual({ behind: false, includedItemIds: [] });
+    await rename(work.cwd, work.cwd + "-moved");
+    const missing = await read(rewound.version);
+    expect(missing.workspaceStates[a.id]).toMatchObject({ dirty: true, head: null, error: expect.any(String) });
+    expect(missing.designBaselines?.[a.id]).toBeUndefined();
+    await rename(work.cwd + "-moved", work.cwd);
+    expect((await read(missing.version)).workspaceStates[a.id]?.error).toBeNull();
+    expect(await f.command("workflow.state", { projectId: f.project.id })).not.toHaveProperty("version");
   });
 
   it("keeps conflicts in an integration workspace and freezes event-time history", async () => {
@@ -229,6 +261,11 @@ describe("project requirement workflow with real Git", () => {
     const ia = await f.integrate(da.id); const ib = await f.integrate(db.id);
     expect(ia.status).toBe("ready"); expect(ib.status).toBe("queued"); expect(ia.repositoryKey).toBe(ib.repositoryKey);
     await f.service.merge(ia.id); await f.service.idle(); expect(ib.status).toBe("ready"); expect(ib.baseline).toBe(ia.mergedCommit);
+    const [stateA, stateB] = await Promise.all([f.service.state(f.project.id), f.service.state(p2.id)]);
+    expect(stateA.head).toBe(stateB.head);
+    expect(stateA.baselineRelations?.[a.id]?.includedItemIds).toEqual([a.id]);
+    expect(stateB.baselineRelations?.[b.id]?.includedItemIds).toEqual([]);
+    expect(stateB.workspaceStates[a.id]).toBeUndefined();
   });
 
   it("keeps one logical task when integration repair continues the conversation", async () => {
@@ -750,6 +787,21 @@ it("uses real failed-check logs for a bounded repair and succeeds on the repaire
   await writeFile(path.join(f.launched.at(-1)!.cwd, "fixed.txt"), "fixed"); await f.finish(item);
   expect(f.service.store.state.cycles!.at(-1)).toMatchObject({ status: "ready_for_review", repairs: 1 });
   expect(f.service.store.state.deliveries).toHaveLength(2); expect(f.service.store.state.verifications.at(-1)?.status).toBe("passed");
+});
+
+it("starts the authorized cycle only for the scope, PRD and check configuration the user reviewed", async () => {
+  const f = await fixture(); const item = await f.create("核对实施授权");
+  const prd = await planned(f, item);
+  const config = f.service.store.state.configs.find((entry) => entry.projectId === f.project.id)!;
+  const expected = { scopeId: prd.scopeId, prdId: prd.id, configRevision: config.revision };
+  const start = (basis: typeof expected) => f.command("workflow.cycle.start", { id: item.id, maxRepairs: 0, expected: basis });
+  for (const stale of [{ ...expected, scopeId: randomUUID() }, { ...expected, prdId: randomUUID() }, { ...expected, configRevision: config.revision + 1 }]) {
+    await expect(start(stale)).rejects.toThrow("请核对后重新授权");
+  }
+  expect(f.service.store.state.cycles ?? []).toHaveLength(0);
+  expect(f.service.store.state.tickets).toHaveLength(0);
+  await start(expected); await f.service.idle();
+  expect(f.service.store.state.cycles?.at(-1)).toMatchObject({ ...expected, maxRepairs: 0, status: "running" });
 });
 
 it("stops automatic repairs at the limit and does not run again after restart", async () => {

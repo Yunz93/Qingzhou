@@ -38,7 +38,7 @@ export function requirementStatus(state: WorkflowProjectState, item: WorkItemSum
   const lastMerged = historicalMerges.at(-1);
   const mergedScope = state.scopes.find((entry) => entry.id === state.deliveries.find((entry) => entry.id === lastMerged?.deliveryId)?.scopeId);
   const versionLabel = `${mergedScope && mergedScope.id !== scope?.id ? `v${mergedScope.version} 已合入 · ` : ""}当前范围 v${scope?.version ?? 1}`;
-  let action: { kind: string; reason: string; label: string; view: "scope" | "delivery" | "conversation" | "design" } | null = null;
+  let action: { kind: string; reason: string; label: string; view: "scope" | "delivery" | "conversation" | "design" | "acceptance" } | null = null;
   if (item.state !== "archived") {
     if (implementation === "等待批准") action = { kind: "approval", reason: "执行等待操作审批", label: "处理审批", view: "conversation" };
     else if (implementation === "等待回答") action = { kind: "question", reason: "Agent 需要你的回答", label: "回答问题", view: "conversation" };
@@ -46,9 +46,9 @@ export function requirementStatus(state: WorkflowProjectState, item: WorkItemSum
     else if (attempt?.status === "ready" && !candidateCurrent) action = { kind: "integration", reason: "候选依据的主线、源交付或检查配置已变化，请更新候选", label: "处理集成", view: "delivery" };
     else if (attempt?.status === "ready") action = { kind: "merge", reason: attempt.review?.decision === "design_changed" ? "候选涉及设计变化，请取消并创建关联子需求" : attempt.review?.candidate === attempt.candidate && attempt.review.decision === "compatible" ? "候选复审通过，等待确认合入" : "组合验证已通过，等待候选行为复审", label: "审阅候选", view: "delivery" };
     else if (attempt && ["conflicts", "failed", "stale"].includes(attempt.status)) action = { kind: "integration", reason: attempt.error || attemptLabels[attempt.status], label: "处理集成", view: "delivery" };
-    else if (!busy && acceptanceLabel === "需返工") action = { kind: "rework", reason: acceptance?.note || "交付需要调整", label: "反馈并继续", view: "delivery" };
+    else if (!busy && acceptanceLabel === "需返工") action = { kind: "rework", reason: acceptance?.note || "交付需要调整", label: "反馈并继续", view: "acceptance" };
     else if (implementation === "受阻" || implementation === "已暂停") action = { kind: "failure", reason: ticket?.error || verification?.error || implementation, label: "检查并恢复", view: "delivery" };
-    else if (acceptanceLabel === "待验收") action = { kind: "acceptance", reason: "当前交付等待人工验收", label: "验收交付", view: "delivery" };
+    else if (acceptanceLabel === "待验收") action = { kind: "acceptance", reason: "当前交付等待人工验收", label: "验收交付", view: "acceptance" };
     else if (!busy && currentScope && implementation === "待验证") action = { kind: "verification", reason: "本轮已结束，需要封存或重新验证", label: "核对交付", view: "delivery" };
   }
   const lane = busy ? "running" : merged && valid ? "merged" : currentScope && (valid || implementationTicket?.status === "finished") ? "delivery" : "planned";

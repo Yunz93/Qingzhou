@@ -30,7 +30,7 @@ core-foundation = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 objc2 = { version = "0.6", optional = true }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSEvent", "NSGraphicsContext", "NSMenu", "NSOpenPanel", "NSResponder", "NSSavePanel", "NSTextInputClient", "NSTextInputContext", "NSView", "NSWindow"], optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAppearance", "NSApplication", "NSEvent", "NSGraphicsContext", "NSMenu", "NSOpenPanel", "NSResponder", "NSSavePanel", "NSTextInputClient", "NSTextInputContext", "NSView", "NSWindow"], optional = true }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSGeometry", "NSObjCRuntime", "NSRange", "NSString"], optional = true }
 
 [target.'cfg(windows)'.dependencies]

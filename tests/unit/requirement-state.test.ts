@@ -21,7 +21,7 @@ function fixture() {
 describe("requirement decisions and current scope", () => {
   it("exposes acceptance, rework, candidate approval and conflicts as concrete pending actions", () => {
     const f = fixture();
-    expect(requirementStatus(f.state, f.item).action?.kind).toBe("acceptance");
+    expect(requirementStatus(f.state, f.item).action).toMatchObject({ kind: "acceptance", view: "acceptance" });
     f.state.acceptances.push({ id: randomUUID(), itemId: f.item.id, scopeId: f.delivery.scopeId, deliveryId: f.delivery.id, decision: "rejected", note: "错误提示需调整", createdAt: f.stamp });
     expect(requirementStatus(f.state, f.item).action).toMatchObject({ kind: "rework", reason: "错误提示需调整" });
     f.state.integrations.push(f.attempt);

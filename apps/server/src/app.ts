@@ -4,13 +4,16 @@ import cookie from "@fastify/cookie";
 import multipart from "@fastify/multipart";
 import staticFiles from "@fastify/static";
 import websocket from "@fastify/websocket";
+import { projectFileQuerySchema } from "@qingzhou/protocol";
+import { PathPolicyError } from "./security/path-policy.js";
+import { queryProjectFiles } from "./tasks/file-browser.js";
 import { loadDotEnv } from "./env.js";
 import { isAllowedHost, isAllowedOrigin, loadConfig, readPiVersion, resolvePiRuntime } from "./config.js";
 import { registerHealth } from "./routes/health.js";
 import { registerSetupRoutes, buildSetupStatus } from "./routes/setup.js";
 import { registerExportRoutes } from "./routes/exports.js";
 import { registerUploads } from "./routes/uploads.js";
-import { ensureSessionCookie } from "./security/session-cookie.js";
+import { ensureSessionCookie, hasSession, SESSION_COOKIE } from "./security/session-cookie.js";
 import type { DesktopSession } from "./security/desktop-session.js";
 import { SettingsStore } from "./setup/settings-store.js";
 import {
@@ -242,6 +245,27 @@ export async function createApp(env: NodeJS.ProcessEnv = process.env, options: {
     };
   });
   registerExportRoutes(app, () => config);
+  app.get<{ Params: { taskId: string } }>("/api/tasks/:taskId/files", async (request, reply) => {
+    if (!hasSession(request.cookies[SESSION_COOKIE])) return reply.code(401).send({ error: "session required" });
+    const task = store.get(request.params.taskId);
+    if (!task || task.archivedAt) return reply.code(404).send({ error: "找不到这个对话" });
+    const query = projectFileQuerySchema.safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ error: "文件查询无效" });
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once("close", cancel);
+    reply.header("Cache-Control", "no-store");
+    try {
+      return await queryProjectFiles(task.cwd, query.data, controller.signal);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof PathPolicyError) return reply.code(error.status).send({ error: "无法访问这个文件夹" });
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return reply.code(404).send({ error: "文件夹已移动或删除" });
+      throw error;
+    } finally {
+      reply.raw.off("close", cancel);
+    }
+  });
   registerUploads(app, service, config.allowedOrigins, config.host);
   registerWebsocket(app, config, service);
 

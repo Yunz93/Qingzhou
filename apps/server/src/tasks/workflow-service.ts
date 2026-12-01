@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -12,7 +12,7 @@ import { workItemContext } from "./work-item-context.js";
 import { initializeProjectStandard, inspectProjectStandard } from "./project-standard.js";
 import { WorkflowDesign } from "./workflow-design.js";
 import { WorkflowStore } from "./workflow-store.js";
-import { changedPaths, workflowArtifact, redactWorkflowLog, repositoryInfo, safeWorkflowPath, workflowGit as git } from "./workflow-git.js";
+import { changedPaths, workflowArtifact, redactWorkflowLog, repositoryInfo, safeWorkflowPath, workspaceStatus, workflowGit as git } from "./workflow-git.js";
 import type { WorkItemStore } from "./work-item-store.js";
 import { moduleDocument, moduleDocumentContent } from "./workflow-module-docs.js";
 import { ProjectDocuments } from "./project-documents.js";
@@ -29,6 +29,25 @@ type Host = {
 const now = () => new Date().toISOString();
 const active = (attempt: IntegrationAttempt) => (ACTIVE_INTEGRATIONS as readonly string[]).includes(attempt.status);
 const errorText = (error: unknown) => redactWorkflowLog(error instanceof Error ? error.message : String(error)).slice(0, 8000);
+
+// Keep large boards from launching one child process per historical workspace at once.
+async function readInBatches<T, R>(entries: T[], read: (entry: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let offset = 0; offset < entries.length; offset += 12) {
+    results.push(...await Promise.all(entries.slice(offset, offset + 12).map(read)));
+  }
+  return results;
+}
+
+function isAncestor(repository: string, source: string, tip: string, reads: Map<string, Promise<boolean>>) {
+  const key = `${source}:${tip}`;
+  let read = reads.get(key);
+  if (!read) {
+    read = git(repository, ["merge-base", "--is-ancestor", source, tip]).then(() => true, () => false);
+    reads.set(key, read);
+  }
+  return read;
+}
 
 /** Durable facts live separately from legacy sessions; old success never becomes verification. */
 export class WorkflowService {
@@ -143,7 +162,7 @@ export class WorkflowService {
     if (full.length > 30000) throw new Error("范围、PRD 与模块设计合计超过本轮上下文上限，请精简正文或拆分需求后重试");
     return full;
   }
-  private async designBaseline(id: string, fixedCommit?: string, ancestry = new Map<string, boolean>()): Promise<NonNullable<RequirementPrd["codeBaseline"]>> {
+  private async designBaseline(id: string, fixedCommit?: string, ancestry = new Map<string, Promise<boolean>>()): Promise<NonNullable<RequirementPrd["codeBaseline"]>> {
     const item = this.item(id); const config = this.requireConfig(item.projectId);
     const workspace = this.store.state.workspaces.find((entry) => entry.itemId === id && !entry.removedAt);
     const commit = fixedCommit ?? await git(workspace?.path ?? config.repository, ["rev-parse", workspace ? "HEAD" : `refs/heads/${config.targetBranch}`]);
@@ -154,9 +173,7 @@ export class WorkflowService {
         const source = revision.integrationId ? this.store.state.integrations.find((entry) => entry.id === revision.integrationId)?.mergedCommit
           : revision.deliveryId ? this.store.state.deliveries.find((entry) => entry.id === revision.deliveryId)?.commit : null;
         if (revision.deliveryId && !source) continue;
-        const key = `${commit}:${source}`;
-        if (source && !ancestry.has(key)) ancestry.set(key, await git(config.repository, ["merge-base", "--is-ancestor", source, commit]).then(() => true, () => false));
-        if (!source || ancestry.get(key)) moduleRevisionIds[module.id] = revision.id;
+        if (!source || await isAncestor(config.repository, source, commit, ancestry)) moduleRevisionIds[module.id] = revision.id;
       }
     }
     return { commit, moduleRevisionIds };
@@ -199,29 +216,42 @@ export class WorkflowService {
     for (const item of items) this.store.scope(item);
     if (count !== this.store.state.scopes.length) await this.store.save();
     const config = this.config(projectId);
-    const head = config ? await git(config.repository, ["rev-parse", `refs/heads/${config.targetBranch}`]).catch(() => null) : null;
-    const tree = head && config ? await git(config.repository, ["rev-parse", `${head}^{tree}`]).catch(() => "") : "";
+    const target = config ? await git(config.repository, ["show", "-s", "--no-show-signature", "--no-notes", "--format=%H%n%T", `refs/heads/${config.targetBranch}`, "--"]).catch(() => "") : "";
+    const [head = null, tree = ""] = target ? target.split("\n") : [];
     const state = this.store.state;
     let documentPaths: WorkflowProjectState["documentPaths"];
     let documentPathsError: string | undefined;
     try { documentPaths = await this.documents.paths(projectId); } catch (error) { documentPathsError = errorText(error); }
+    const workspaces = state.workspaces.filter((entry) => ids.has(entry.itemId) && !entry.removedAt);
+    const workspaceStates: WorkflowProjectState["workspaceStates"] = Object.fromEntries(await readInBatches(workspaces, async (workspace) => {
+      const status = await workspaceStatus(workspace.path).catch((error) => ({ head: null, dirty: true, error: errorText(error) }));
+      return [workspace.itemId, status] as const;
+    }));
     const designBaselines: NonNullable<WorkflowProjectState["designBaselines"]> = {};
-    const ancestry = new Map<string, boolean>();
-    const mainDesignBaseline = config && head && items[0] ? await this.designBaseline(items[0].id, head, ancestry) : undefined;
-    if (config) await Promise.all(items.map(async (item) => {
-      try { designBaselines[item.id] = await this.designBaseline(item.id, undefined, ancestry); } catch { /* Missing workspaces remain visible as errors below. */ }
-    }));
-    const workspaceStates: WorkflowProjectState["workspaceStates"] = {};
-    await Promise.all(state.workspaces.filter((entry) => ids.has(entry.itemId) && !entry.removedAt).map(async (workspace) => {
-      try {
-        const [head, dirty] = await Promise.all([git(workspace.path, ["rev-parse", "HEAD"]), changedPaths(workspace.path)]);
-        workspaceStates[workspace.itemId] = { head, dirty: dirty.length > 0, error: null };
-      } catch (error) { workspaceStates[workspace.itemId] = { head: null, dirty: true, error: errorText(error) }; }
-    }));
+    const ancestry = new Map<string, Promise<boolean>>();
+    const byCommit = new Map<string, ReturnType<WorkflowService["designBaseline"]>>();
+    const baselineAt = (id: string, commit: string) => {
+      let read = byCommit.get(commit);
+      if (!read) { read = this.designBaseline(id, commit, ancestry); byCommit.set(commit, read); }
+      return read;
+    };
+    const mainDesignBaseline = config && head && items[0] ? await baselineAt(items[0].id, head) : undefined;
+    if (config) {
+      const baselines = await readInBatches(items, async (item) => {
+        const workspace = workspaceStates[item.id];
+        const commit = workspace ? workspace.head : head;
+        if (commit) return baselineAt(item.id, commit).catch(() => null);
+        // A status failure may still leave the workspace commit readable for its design baseline.
+        return workspace?.error ? this.designBaseline(item.id, undefined, ancestry).catch(() => null) : null;
+      });
+      items.forEach((item, index) => { const baseline = baselines[index]; if (baseline) designBaselines[item.id] = baseline; });
+    }
     const mainVerification = config ? [...state.verifications].reverse().find((result) =>
       result.projectId === projectId && result.phase === "main" && result.commit === head && result.tree === tree && result.configRevision === config.revision) ?? null : null;
     const running = state.tickets.filter((ticket) => ticket.projectId === projectId && ticket.status === "running").length;
-    const verifying = state.verifications.filter((result) => result.projectId === projectId && result.status === "running").length;
+    const projectVerifications = state.verifications.filter((result) => result.projectId === projectId);
+    const verifying = projectVerifications.filter((result) => result.status === "running").length;
+    const resourceWaits = Object.fromEntries([...this.resourceWaits].filter(([id]) => projectVerifications.some((result) => result.id === id)));
     const reserved = this.reservations.get(projectId) ?? 0;
     const reasons: Record<string, string> = {};
     for (const ticket of state.tickets.filter((entry) => entry.projectId === projectId && entry.status === "queued")) {
@@ -229,20 +259,33 @@ export class WorkflowService {
       reasons[ticket.itemId] = ticket.error || (config?.paused ? "项目已暂停后续执行" : missing.length ? `等待前置合入：${missing.map((id) => this.host.items.get(id)?.title ?? id).join("、")}` : config && this.used(projectId) >= config.concurrency ? `等待执行名额：实施/讨论 ${running}，验证 ${verifying}，准备 ${reserved}` : "等待调度；启动后可能等待系统 AI 进程名额");
     }
     const baselineRelations: NonNullable<WorkflowProjectState["baselineRelations"]> = {};
-    if (config && head) await Promise.all(state.workspaces.filter((entry) => ids.has(entry.itemId) && !entry.removedAt).map(async (workspace) => {
-      const includedItemIds: string[] = [];
-      try {
-        for (const attempt of state.integrations.filter((entry) => entry.projectId === projectId && entry.status === "merged" && entry.mergedCommit)) {
-          const inMain = await git(config.repository, ["merge-base", "--is-ancestor", attempt.mergedCommit!, head]).then(() => true, () => false);
-          const inBase = await git(config.repository, ["merge-base", "--is-ancestor", attempt.mergedCommit!, workspace.baseline]).then(() => true, () => false);
-          if (inMain && !inBase) includedItemIds.push(attempt.itemId);
+    if (config && head) {
+      const merged = state.integrations.filter((entry) => entry.projectId === projectId && entry.status === "merged" && entry.mergedCommit);
+      const workByBase = new Map<string, string[]>();
+      await readInBatches([...new Set(workspaces.map((entry) => entry.baseline))], async (base) => {
+        let included: string[] = [];
+        if (base !== head && merged.length) {
+          // A..B includes exactly the commits reachable from B but not from A, including across merges.
+          try {
+            const range = new Set((await git(config.repository, ["rev-list", `${base}..${head}`, "--"])).split("\n"));
+            included = merged.filter((entry) => range.has(entry.mergedCommit!)).map((entry) => entry.itemId);
+          } catch {
+            // An unavailable old baseline or a range larger than the Git output limit still has a per-commit answer.
+            for (const entry of merged) {
+              if (await isAncestor(config.repository, entry.mergedCommit!, head, ancestry)
+                && !await isAncestor(config.repository, entry.mergedCommit!, base, ancestry)) included.push(entry.itemId);
+            }
+          }
         }
-        baselineRelations[workspace.itemId] = { behind: workspace.baseline !== head, includedItemIds: [...new Set(includedItemIds)] };
-      } catch (error) { baselineRelations[workspace.itemId] = { behind: true, includedItemIds, error: errorText(error) }; }
-    }));
+        workByBase.set(base, [...new Set(included)]);
+      });
+      for (const workspace of workspaces) {
+        baselineRelations[workspace.itemId] = { behind: workspace.baseline !== head, includedItemIds: workByBase.get(workspace.baseline)! };
+      }
+    }
     return structuredClone({
       designBaselines, mainDesignBaseline, documentPaths, documentPathsError,
-      queue: { running, verifying, reserved, used: running + verifying + reserved, limit: config?.concurrency ?? 1, reasons, resourceWaits: Object.fromEntries(this.resourceWaits) }, baselineRelations,
+      queue: { running, verifying, reserved, used: running + verifying + reserved, limit: config?.concurrency ?? 1, reasons, resourceWaits }, baselineRelations,
       ...state,
       documentFiles: state.documentFiles?.filter((entry) => entry.projectId === projectId),
       proposals: state.proposals?.filter((entry) => ids.has(entry.itemId)), cycles: state.cycles?.filter((entry) => ids.has(entry.itemId)),
@@ -256,7 +299,7 @@ export class WorkflowService {
       tickets: state.tickets.filter((entry) => entry.projectId === projectId),
       deliveries: state.deliveries.filter((entry) => ids.has(entry.itemId)),
       acceptances: state.acceptances.filter((entry) => ids.has(entry.itemId)),
-      verifications: state.verifications.filter((entry) => entry.projectId === projectId),
+      verifications: projectVerifications,
       integrations: state.integrations.filter((entry) => entry.projectId === projectId),
       events: state.events.filter((entry) => entry.projectId === projectId), head, mainVerification, workspaceStates,
     });
@@ -293,7 +336,7 @@ export class WorkflowService {
   async handle(command: ClientCommand): Promise<unknown> {
     await this.ready;
     switch (command.type) {
-      case "workflow.cycle.start": return this.startCycle(command.payload.id, command.payload.maxRepairs, command.operationId);
+      case "workflow.cycle.start": return this.startCycle(command.payload.id, command.payload.maxRepairs, command.operationId, command.payload.expected);
       case "workflow.cycle.cancel": await this.stop(command.payload.id, true); return { ok: true };
       case "workflow.integration.review": return this.reviewCandidate(command.payload);
       case "workflow.plan.begin": await this.beginPlanning(command.payload.id); return { ok: true };
@@ -365,7 +408,12 @@ export class WorkflowService {
         }
         catch { return { isGit: false, message: "目录不是可用的 Git 仓库，请先建立或选择仓库。" }; }
       }
-      case "workflow.state": return this.state(command.payload.projectId);
+      case "workflow.state": {
+        const snapshot = await this.state(command.payload.projectId);
+        if (command.payload.ifNoneMatch === undefined) return snapshot;
+        const version = createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+        return command.payload.ifNoneMatch === version ? { unchanged: true, version } : { ...snapshot, version };
+      }
       case "workflow.configure": return this.configure(command.payload);
       case "workflow.enqueue":
         for (const id of command.payload.ids) this.assertImplementationScope(this.item(id));
@@ -820,7 +868,7 @@ export class WorkflowService {
     this.store.event(this.item(cycle.itemId).projectId, cycle.itemId, "cycle.paused", cycle.id, cycle.error);
     await this.changed();
   }
-  async startCycle(id: string, maxRepairs: number, requestId: string): Promise<{ cycle: WorkflowCycle }> {
+  async startCycle(id: string, maxRepairs: number, requestId: string, expected?: Extract<ClientCommand, { type: "workflow.cycle.start" }>["payload"]["expected"]): Promise<{ cycle: WorkflowCycle }> {
     return this.lock(`item:${id}`, async () => {
       const duplicate = this.store.state.cycles?.find((entry) => entry.itemId === id && entry.requestId === requestId);
       if (duplicate) return { cycle: structuredClone(duplicate) };
@@ -828,8 +876,13 @@ export class WorkflowService {
       this.assertEditable(id); const item = this.item(id); this.assertImplementationScope(item);
       const config = this.requireConfig(item.projectId);
       if (!config.checks.some((check) => check.required)) throw new Error("请先配置至少一项必需检查，再启动实施并验证");
-      const cycle: WorkflowCycle = { id: randomUUID(), requestId, itemId: id, scopeId: this.store.scope(item).id,
-        prdId: this.design.prd(id)?.id, configRevision: config.revision, maxRepairs, repairs: 0,
+      const scopeId = this.store.scope(item).id;
+      const prdId = this.design.prd(id)?.id;
+      if (expected && (expected.scopeId !== scopeId || expected.prdId !== (prdId ?? null) || expected.configRevision !== config.revision)) {
+        throw new Error("需求范围、PRD 或项目检查已更新，请核对后重新授权");
+      }
+      const cycle: WorkflowCycle = { id: randomUUID(), requestId, itemId: id, scopeId,
+        prdId, configRevision: config.revision, maxRepairs, repairs: 0,
         status: "running", error: null, createdAt: now(), deliveryId: null };
       this.assertCycle(cycle); (this.store.state.cycles ??= []).push(cycle);
       this.store.event(item.projectId, id, "cycle.started", cycle.id, `已授权实施、封存当前需求全部改动并验证；最多修复 ${maxRepairs} 轮，之后等待人工验收。`);

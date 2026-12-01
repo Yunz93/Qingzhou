@@ -4,7 +4,7 @@ import { ProcessSupervisor } from "../../apps/server/src/pi/process-supervisor.t
 
 describe("parallel agent UI request identity", () => {
   it("routes identical raw approval IDs back to their originating process", () => {
-    const supervisor = new ProcessSupervisor({ approvalTimeoutMs: 10000 } as AppConfig, () => {}, () => {}, () => {}, () => {});
+    const supervisor = new ProcessSupervisor({ approvalTimeoutMs: 10000 } as AppConfig, () => {}, () => null, () => {}, () => {});
     const internals = supervisor as unknown as { runtimes: Map<string, unknown>; handlePiEvent: (taskId: string, generation: number, event: object) => void };
     const clients = [vi.fn(), vi.fn()];
     for (const [index, sendUiResponse] of clients.entries()) {
@@ -21,7 +21,7 @@ describe("parallel agent UI request identity", () => {
     expect(supervisor.listApprovals()).toHaveLength(0);
   });
   it("isolates identical input request IDs and returns the original RPC IDs", () => {
-    const supervisor = new ProcessSupervisor({ approvalTimeoutMs: 10000 } as AppConfig, () => {}, () => {}, () => {}, () => {});
+    const supervisor = new ProcessSupervisor({ approvalTimeoutMs: 10000 } as AppConfig, () => {}, () => null, () => {}, () => {});
     const internals = supervisor as unknown as { runtimes: Map<string, unknown>; handlePiEvent: (taskId: string, generation: number, event: object) => void };
     const clients = [vi.fn(), vi.fn()];
     for (const [index, sendUiResponse] of clients.entries()) {
@@ -34,5 +34,26 @@ describe("parallel agent UI request identity", () => {
     expect(clients[0]).toHaveBeenCalledWith({ id: "same-id", value: "A", confirmed: true });
     expect(clients[1]).toHaveBeenCalledWith({ id: "same-id", value: "B", confirmed: true });
     expect(supervisor.listInteractions()).toHaveLength(0);
+  });
+  it.each([false, true])("keeps automatic decisions private while the checkpoint is pending (cancel=%s)", async (cancel) => {
+    let finish!: (allowed: boolean) => void;
+    const checkpoint = new Promise<boolean>((resolve) => { finish = resolve; });
+    const supervisor = new ProcessSupervisor({ approvalTimeoutMs: 10000 } as AppConfig, () => {}, () => checkpoint, () => {}, () => {});
+    const internals = supervisor as unknown as { runtimes: Map<string, unknown>; handlePiEvent: (taskId: string, generation: number, event: object) => void };
+    const events = vi.fn();
+    const sendUiResponse = vi.fn();
+    supervisor.onEvent(events);
+    internals.runtimes.set("task", { generation: 1, client: { sendUiResponse }, tools: new Map(), approval: null });
+    internals.handlePiEvent("task", 1, { type: "extension_ui_request", id: "write", method: "confirm", title: "Allow write?", message: "file" });
+    expect(supervisor.listApprovals()).toEqual([]);
+    expect(supervisor.listWarmIdle()).toEqual([]);
+    expect(sendUiResponse).not.toHaveBeenCalled();
+    if (cancel) supervisor.denyApprovalsForTask("task", "cancelled");
+    finish(true);
+    await checkpoint;
+    expect(sendUiResponse).toHaveBeenCalledExactlyOnceWith(cancel
+      ? { id: "write", confirmed: false, cancelled: true }
+      : { id: "write", confirmed: true });
+    expect(events).not.toHaveBeenCalled();
   });
 });

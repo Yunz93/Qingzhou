@@ -148,6 +148,26 @@ async function serviceStarts() {
   return log.split("\n").filter((line) => line.includes('"msg":"Server listening at ')).map((line) => JSON.parse(line));
 }
 
+async function expectNativeTheme(app, theme) {
+  if (process.platform !== "darwin") return;
+  await waitFor(async () => {
+    const dark = await exerciseNativeControl(app, "windowUsesDarkAppearance");
+    return dark === (theme === "dark") && await app.execute(
+      "return document.documentElement.style.colorScheme === arguments[0]", theme,
+    );
+  }, "macOS 窗口外观与工作区主题不同步", 5_000);
+}
+
+async function exerciseNativeControl(app, control) {
+  const result = await request("POST", `${app.session}/execute/async`, { args: [control], script: `
+    const done = arguments[arguments.length - 1];
+    window.__TAURI_INTERNALS__.invoke('exercise_native_control', { control: arguments[0] })
+      .then(done, error => done({ error: String(error) }));
+  ` });
+  assert.equal(typeof result, "boolean", JSON.stringify(result));
+  return result;
+}
+
 if (history) {
   const app = await start();
   try {
@@ -270,15 +290,7 @@ try {
   }
 
   if (process.platform === "darwin") {
-    const exercise = async (control) => {
-      const result = await request("POST", `${first.session}/execute/async`, { args: [control], script: `
-        const done = arguments[arguments.length - 1];
-        window.__TAURI_INTERNALS__.invoke('exercise_native_control', { control: arguments[0] })
-          .then(done, error => done({ error: String(error) }));
-      ` });
-      assert.equal(typeof result, "boolean", JSON.stringify(result));
-      return result;
-    };
+    const exercise = (control) => exerciseNativeControl(first, control);
     await first.execute(`
       const input = document.querySelector(arguments[0]);
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, '左侧');
@@ -360,6 +372,7 @@ try {
     return current !== previousTheme && current;
   }, "主题切换未生效");
   assert.match(theme, /^(dark|light)$/);
+  await expectNativeTheme(first, theme);
   await first.screenshot("settings.png");
   await request("POST", `${first.session}/window/rect`, { width: 533, height: 600 });
   await waitFor(() => first.execute("return innerWidth <= 533 && document.documentElement.scrollWidth <= innerWidth"), "最小尺寸布局溢出");
@@ -368,6 +381,7 @@ try {
 
   second = await start();
   assert.equal(await second.execute("return document.documentElement.style.colorScheme"), theme);
+  await expectNativeTheme(second, theme);
   const snapshot = JSON.parse(await readFile(path.join(data, "desktop-ui.json"), "utf8"));
   assert.equal(snapshot["qingzhou.theme"], theme);
   await waitFor(() => second.execute("return !document.body.innerText.includes('连接已断开')"), "会话连接未恢复");

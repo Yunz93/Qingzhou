@@ -1,4 +1,5 @@
 import { persistDesktopUiState } from "./desktop-ui-state";
+import { getDesktop } from "../desktop-bridge";
 
 export type Theme = "light" | "dark";
 
@@ -9,6 +10,7 @@ export const THEME_EVENT = "qingzhou-theme";
 
 const DARK_THEME_COLOR = "#24272b";
 const LIGHT_THEME_COLOR = "#faf8f3";
+let nativeThemeUpdate = Promise.resolve();
 
 export function readTheme(): Theme {
   try {
@@ -38,6 +40,13 @@ export function applyTheme(theme: Theme): void {
   root.style.background = color;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute("content", color);
+  const desktop = getDesktop();
+  if (desktop) {
+    // Keep rapid toggles in order even when separate IPC requests finish asynchronously.
+    nativeThemeUpdate = nativeThemeUpdate.then(() => desktop.setTheme(theme)).catch((error: unknown) => {
+      console.warn("无法同步桌面窗口主题", error);
+    });
+  }
 }
 
 export function persistTheme(theme: Theme): void {
