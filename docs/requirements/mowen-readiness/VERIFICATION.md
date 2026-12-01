@@ -162,3 +162,8 @@ Linux 首轮在保存未确认需求后，测试同时匹配了看板卡片和�
 
 - 旧的隔离 macOS 测试版在系统深色下，切换浅色后正文为浅色，WebView 原生外观仍为深色。新版对浅色、深色、浅色往返及冷启动恢复逐次读取正文样式、WKWebView 外观和 AppKit 窗口的 `effectiveAppearance`。三者均与选中的主题一致。
 - 两项 Chromium 主题回归、三项 macOS Rust 单测、生产构建和 ESLint 通过。本机窗口截图被系统屏蔽，原生标题栏以 AppKit 窗口实测为准。[原生外观实测记录](../../../.qingzhou-test/native-theme-sync/after-u7h4Zp/results.json)。
+
+## 输入补全回归
+
+- `4467b99` 的 GitHub CI 中，切换需求对话布局后，草稿意外保留了已替换的文件引用。新增回归在补全后立即全选，旧实现下一帧把选区起点从 0 移到 18，稳定复现了覆盖选区。
+- 修复后原用例通过，并通过文件搜索、中文输入法及弹层焦点共 5 项 Chromium 回归、生产构建和 ESLint。[首次 CI](https://github.com/Yunz93/Qingzhou/actions/runs/46543629639)。

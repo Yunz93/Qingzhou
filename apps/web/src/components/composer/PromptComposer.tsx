@@ -213,16 +213,15 @@ export function PromptComposer({
   };
 
   const insert = (start: number, from: string, text: string) => {
+    const node = ref.current;
+    if (!node) return;
     const next = `${value.slice(0, start)}${text}${value.slice(start + from.length)}`;
+    const pos = start + text.length;
+    node.value = next;
+    node.focus();
+    node.setSelectionRange(pos, pos);
+    setCaret(pos);
     onChange(next);
-    requestAnimationFrame(() => {
-      const node = ref.current;
-      if (!node) return;
-      const pos = start + text.length;
-      node.focus();
-      node.setSelectionRange(pos, pos);
-      setCaret(pos);
-    });
   };
 
   const pickMention = (item: MentionItem) => {

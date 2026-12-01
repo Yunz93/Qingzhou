@@ -613,11 +613,23 @@ test("preparation discussion, focus layouts and shared drafts keep the requireme
     worktreeSearches++;
     searchedTaskId = url.pathname.split("/")[3] ?? "";
   });
-  await room.getByRole("textbox", { name: "输入消息" }).fill("@shared-draft");
-  await room.getByRole("option", { name: "shared-draft.txt", exact: true }).click();
-  await expect(room.getByRole("textbox", { name: "输入消息" })).toHaveValue("@shared-draft.txt ");
+  const composer = room.getByRole("textbox", { name: "输入消息" });
+  await composer.fill("@shared-draft");
+  const selection = await room.getByRole("option", { name: "shared-draft.txt", exact: true }).getByRole("button").evaluate(async (button) => {
+    const input = document.activeElement as HTMLTextAreaElement;
+    button.click();
+    await Promise.resolve();
+    const positionAfterPick = input.selectionStart;
+    // Start replacing the draft before the next paint, as a fast edit can do.
+    input.select();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    return { positionAfterPick, start: input.selectionStart, end: input.selectionEnd };
+  });
+  const reference = "@shared-draft.txt ";
+  await expect(composer).toHaveValue(reference);
+  expect(selection).toEqual({ positionAfterPick: reference.length, start: 0, end: reference.length });
   expect(worktreeSearches).toBe(1);
-  await room.getByRole("textbox", { name: "输入消息" }).fill("同一个需求的跨布局草稿");
+  await composer.fill("同一个需求的跨布局草稿");
   await room.locator('input[type="file"]').setInputFiles(imageFixture);
   await expect(room.getByRole("button", { name: "移除 review.png", exact: true })).toBeVisible();
   await room.getByRole("button", { name: "需求更多操作", exact: true }).click();
